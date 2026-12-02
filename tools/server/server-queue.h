@@ -60,7 +60,7 @@ private:
     std::vector<std::function<void(bool)>>    callback_sleeping_state;
 
 public:
-    ~server_queue() { worker_stop(); }
+    ~server_queue() { terminate(); worker_stop(); }
 
     // Add a new task to the end of the queue
     int post(server_task && task, bool front = false);
