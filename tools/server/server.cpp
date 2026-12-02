@@ -510,6 +510,9 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
     // the router loads no model, its context stays empty; the routes it does not proxy still need one
     server_context ctx_server;
     server_routes  routes(params, ctx_server);
+    // Model sleep/wake is only available on a single-model server instance.
+    routes.post_model_sleep = {};
+    routes.post_model_wake  = {};
     server_tools   tools;
 
     server_http_context ctx_http;
