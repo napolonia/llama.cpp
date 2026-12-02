@@ -1168,6 +1168,7 @@ private:
 
     bool sleeping = false; // native llama.cpp idle-sleep state
     bool model_asleep = false; // betterVRAMd-controlled VMM weight sleep state
+    bool model_lifecycle_failed = false;
 
     int64_t t_last_load_progress_ms = 0;
 
@@ -1198,6 +1199,9 @@ private:
     }
 
     bool sleep_model_at_idle() {
+        if (model_lifecycle_failed) {
+            return false;
+        }
         if (model_asleep) {
             return true;
         }
@@ -1206,6 +1210,7 @@ private:
         // quarantined until the owner stops this worker process.
         auto quarantine = [&]() {
             model_asleep = true;
+            model_lifecycle_failed = true;
             queue_tasks.set_lifecycle_asleep(true);
             return false;
         };
@@ -1255,21 +1260,33 @@ private:
     bool sleep_model() {
         bool result = false;
         queue_tasks.run_when_idle([this, &result]() {
-            result = sleep_model_at_idle();
+            try {
+                result = sleep_model_at_idle();
+            } catch (...) {
+                model_asleep = true;
+                model_lifecycle_failed = true;
+                queue_tasks.set_lifecycle_asleep(true);
+                throw;
+            }
         });
         return result;
     }
 
     bool wake_model_at_idle() {
+        if (model_lifecycle_failed) {
+            return false;
+        }
         if (!model_asleep) {
             return true;
         }
 
         if (!llama_init || !load_model(params_base, true)) {
+            model_lifecycle_failed = true;
             return false;
         }
 
         model_asleep = false;
+        model_lifecycle_failed = false;
         queue_tasks.set_lifecycle_asleep(false);
         return true;
     }
@@ -1277,7 +1294,14 @@ private:
     bool wake_model() {
         bool result = false;
         queue_tasks.run_when_idle([this, &result]() {
-            result = wake_model_at_idle();
+            try {
+                result = wake_model_at_idle();
+            } catch (...) {
+                model_asleep = true;
+                model_lifecycle_failed = true;
+                queue_tasks.set_lifecycle_asleep(true);
+                throw;
+            }
         });
         return result;
     }
