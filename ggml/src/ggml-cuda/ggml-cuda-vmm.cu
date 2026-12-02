@@ -477,6 +477,11 @@ bool ggml_cuda_vmm_buffer_wake(ggml_cuda_vmm_buffer * buffer) {
     return ggml_cuda_vmm_restore(buffer);
 }
 
+bool ggml_cuda_vmm_buffer_wake_retryable(const ggml_cuda_vmm_buffer * buffer) {
+    return buffer && !buffer->failed && buffer->sleeping &&
+        !buffer->mapped && !buffer->prepared && buffer->backup != nullptr;
+}
+
 static bool ggml_cuda_vmm_push_cleanup_context(int physical_device, CUdevice * device, bool * pushed) {
     *pushed = false;
 
@@ -643,6 +648,10 @@ bool ggml_cuda_vmm_buffer_rollback_sleep(ggml_cuda_vmm_buffer *) {
 }
 
 bool ggml_cuda_vmm_buffer_wake(ggml_cuda_vmm_buffer *) {
+    return false;
+}
+
+bool ggml_cuda_vmm_buffer_wake_retryable(const ggml_cuda_vmm_buffer *) {
     return false;
 }
 
