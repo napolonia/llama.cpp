@@ -1088,11 +1088,9 @@ public:
     }
 
     ~server_context_impl() {
-        if (!sleeping) {
-            // destroy() is already called when entering sleeping state
-            // we don't call it again here to avoid double free
-            destroy();
-        }
+        // A sleeping server may retain its model while its context is released.
+        // Always destroy the remaining model resources during final teardown.
+        destroy();
     }
 
     server_metrics get_metrics() const {
@@ -1184,6 +1182,38 @@ private:
         mctx = nullptr;
     }
 
+    bool can_retain_model_for_sleep() const {
+        return llama_init &&
+            params_base.mmproj.path.empty() &&
+            params_base.speculative.types.empty() &&
+            params_base.lora_adapters.empty() &&
+            params_base.control_vectors.empty();
+    }
+
+    bool sleep_model_weights() {
+        if (!can_retain_model_for_sleep() || !llama_init->prepare_model_sleep()) {
+            return false;
+        }
+
+        if (!llama_init->free_context()) {
+            if (!llama_init->rollback_model_sleep()) {
+                SRV_ERR("%s", "failed to roll back model weights after context release failure\n");
+            }
+            return false;
+        }
+
+        ctx_tgt = nullptr;
+
+        if (!llama_init->commit_model_sleep()) {
+            if (!llama_init->rollback_model_sleep()) {
+                SRV_ERR("%s", "failed to roll back model weights after sleep commit failure\n");
+            }
+            return false;
+        }
+
+        return true;
+    }
+
     void handle_sleeping_state(bool new_state) {
         GGML_ASSERT(sleeping != new_state);
         if (new_state) {
@@ -1192,7 +1222,10 @@ private:
                 // note: for sleeping == false, event is emitted by load_model()
             }
             SRV_INF("%s", "server is entering sleeping state\n");
-            destroy();
+            if (!sleep_model_weights()) {
+                SRV_INF("%s", "retaining model weights for sleep is unavailable; falling back to full unload\n");
+                destroy();
+            }
         } else {
             SRV_INF("%s", "server is exiting sleeping state\n");
             if (!load_model(params_base)) {
@@ -1338,7 +1371,18 @@ private:
             params_base.load_progress_callback_user_data = &load_progress_text;
         }
 
-        llama_init = common_init_from_params(params_base);
+        if (is_resume && llama_init) {
+            // The model weights may have remained resident in host RAM while the
+            // context was released. Wake them before recreating the context.
+            if (!llama_init->wake_model() || !llama_init->recreate_context()) {
+                SRV_WRN("%s", "failed to resume retained model weights/context; falling back to full model reload\n");
+                destroy();
+            }
+        }
+
+        if (!llama_init) {
+            llama_init = common_init_from_params(params_base);
+        }
 
         model_tgt = llama_init->model();
         ctx_tgt   = llama_init->context();
