@@ -173,7 +173,7 @@ private:
 
     server_queue & queue_tasks;
     server_response & queue_results;
-    std::unique_ptr<server_res_generator> create_response(bool bypass_sleep = false);
+    std::unique_ptr<server_res_generator> create_response(bool bypass_lifecycle = false);
 
     // cached responses, to be used during sleep
     std::mutex     mutex_cache;
