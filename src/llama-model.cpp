@@ -2855,8 +2855,10 @@ bool llama_model::wake(
 
     for (ggml_backend_buffer_t buffer : buffers) {
         if (!ggml_backend_cuda_buffer_vmm_wake(buffer)) {
-            // Keep the model consistently asleep if a later buffer cannot wake.
-            // Re-sleep every buffer already restored in this attempt.
+            // Retry only if the failed buffer still has a valid sleeping backup.
+            // Reconcile every buffer already restored in this attempt as well.
+            bool retryable_failure =
+                ggml_backend_cuda_buffer_vmm_wake_retryable(buffer);
             bool prepared = true;
             for (ggml_backend_buffer_t restored : awakened) {
                 if (!ggml_backend_cuda_buffer_vmm_prepare_sleep(restored)) {
@@ -2874,7 +2876,6 @@ bool llama_model::wake(
                 }
             }
 
-            bool retryable_failure = prepared;
             if (!prepared) {
                 bool rollback_ok = true;
                 for (ggml_backend_buffer_t restored : awakened) {
@@ -2885,7 +2886,7 @@ bool llama_model::wake(
                 if (!rollback_ok) {
                     LLAMA_LOG_ERROR("%s: model weight buffers may be left in a mixed state after wake failure\n", __func__);
                 }
-                retryable_failure = rollback_ok;
+                retryable_failure = retryable_failure && rollback_ok;
             }
 
             if (retryable) {
