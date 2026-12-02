@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <thread>
+#include <stdexcept>
 
 #define QUE_INF(fmt, ...) LOG_INF("que  %12.*s: " fmt, 12, __func__, __VA_ARGS__)
 #define QUE_WRN(fmt, ...) LOG_WRN("que  %12.*s: " fmt, 12, __func__, __VA_ARGS__)
@@ -112,6 +113,38 @@ void server_queue::pop_deferred_task(int id_slot) {
     condition_tasks.notify_one();
 }
 
+void server_queue::run_when_idle(std::function<void()> operation) {
+    if (!operation) {
+        throw std::invalid_argument("lifecycle operation cannot be empty");
+    }
+
+    auto completion = std::make_shared<std::promise<void>>();
+    auto result = completion->get_future();
+
+    {
+        std::unique_lock<std::mutex> lock(mutex_tasks);
+        condition_tasks.wait(lock, [&]{
+            return !lifecycle_transition || !running;
+        });
+        if (!running) {
+            throw std::runtime_error("server queue is not running");
+        }
+
+        lifecycle_transition = true;
+        pending_lifecycle_op = std::move(operation);
+        pending_lifecycle_promise = completion;
+        condition_tasks.notify_all();
+    }
+
+    result.get();
+}
+
+void server_queue::set_lifecycle_asleep(bool asleep) {
+    std::unique_lock<std::mutex> lock(mutex_tasks);
+    lifecycle_asleep = asleep;
+    condition_tasks.notify_all();
+}
+
 void server_queue::wait_until_no_sleep() {
     std::unique_lock<std::mutex> lock(mutex_tasks);
     if (sleeping) {
@@ -125,6 +158,11 @@ void server_queue::wait_until_no_sleep() {
             return !sleeping;
         });
     }
+
+    // Also protect the model/context from custom lifecycle transitions.
+    condition_tasks.wait(lock, [&]{
+        return !lifecycle_transition && !lifecycle_asleep;
+    });
     n_inflight++;
 }
 
@@ -132,12 +170,65 @@ void server_queue::release_inflight() {
     std::unique_lock<std::mutex> lock(mutex_tasks);
     GGML_ASSERT(n_inflight > 0);
     n_inflight--;
+    condition_tasks.notify_all();
+}
+
+void server_queue::process_lifecycle_op() {
+    std::function<void()> operation;
+    std::shared_ptr<std::promise<void>> completion;
+
+    {
+        std::unique_lock<std::mutex> lock(mutex_tasks);
+        if (!lifecycle_transition || n_inflight != 0 ||
+            !pending_lifecycle_op || !pending_lifecycle_promise ||
+            !queue_tasks.empty() || !queue_tasks_deferred.empty() ||
+            !queue_tasks_unhandled.empty()) {
+            return;
+        }
+
+        operation = std::move(pending_lifecycle_op);
+        completion = std::move(pending_lifecycle_promise);
+    }
+
+    std::exception_ptr error;
+    try {
+        operation();
+    } catch (...) {
+        error = std::current_exception();
+    }
+
+    {
+        std::unique_lock<std::mutex> lock(mutex_tasks);
+        lifecycle_transition = false;
+        condition_tasks.notify_all();
+    }
+
+    if (error) {
+        completion->set_exception(error);
+    } else {
+        completion->set_value();
+    }
 }
 
 void server_queue::terminate() {
-    std::unique_lock<std::mutex> lock(mutex_tasks);
-    running = false;
-    condition_tasks.notify_all();
+    std::shared_ptr<std::promise<void>> completion;
+    {
+        std::unique_lock<std::mutex> lock(mutex_tasks);
+        running = false;
+
+        if (pending_lifecycle_promise) {
+            completion = std::move(pending_lifecycle_promise);
+            pending_lifecycle_op = {};
+            lifecycle_transition = false;
+        }
+
+        condition_tasks.notify_all();
+    }
+
+    if (completion) {
+        completion->set_exception(std::make_exception_ptr(
+            std::runtime_error("server queue terminated before lifecycle operation ran")));
+    }
 }
 
 bool server_queue::process_new_tasks(bool is_yielding) {
@@ -294,7 +385,8 @@ void server_queue::start_loop(int64_t idle_sleep_ms) {
     constexpr auto max_wait_time = std::chrono::seconds(1);
     auto should_sleep = [&]() -> bool {
         // caller must hold mutex_tasks
-        if (idle_sleep_ms < 0 || n_inflight > 0) {
+        if (idle_sleep_ms < 0 || n_inflight > 0 ||
+            lifecycle_transition || lifecycle_asleep) {
             return false;
         }
         int64_t now = ggml_time_ms();
@@ -307,28 +399,48 @@ void server_queue::start_loop(int64_t idle_sleep_ms) {
             break; // terminate
         }
 
-        // all tasks in the current loop is processed, slots data is now ready
-        QUE_DBG("%s", "update slots\n");
-
-        // this will run the main inference process for all slots
-        const int64_t t_update_slots = ggml_time_ms();
-        callback_update_slots();
+        // A custom lifecycle operation runs on this thread only after all
+        // requests and slot updates have completed.
+        bool model_asleep = false;
         {
-            // update_slots() may take a while to finish, we need to make sure it's not counted as idle
-            // shift instead of reset, so that non-task_resets_idle_timer tasks do not delay the sleep
             std::unique_lock<std::mutex> lock(mutex_tasks);
-            const int64_t now = ggml_time_ms();
-            time_last_task = std::min(now, time_last_task + (now - t_update_slots));
+            model_asleep = lifecycle_asleep;
         }
+
+        if (!model_asleep) {
+            QUE_DBG("%s", "update slots\n");
+
+            const int64_t t_update_slots = ggml_time_ms();
+            callback_update_slots();
+            {
+                // update_slots() may take a while to finish, we need to make sure it's not counted as idle
+                std::unique_lock<std::mutex> lock(mutex_tasks);
+                const int64_t now = ggml_time_ms();
+                time_last_task = std::min(now, time_last_task + (now - t_update_slots));
+            }
+        }
+
+        process_lifecycle_op();
 
         QUE_DBG("%s", "waiting for new tasks\n");
         while (true) {
             std::unique_lock<std::mutex> lock(mutex_tasks);
-            if (!running || !queue_tasks.empty()) {
-                break; // go back to process new tasks or terminate
+            if (!running || !queue_tasks.empty() ||
+                (lifecycle_transition && n_inflight == 0)) {
+                break; // go back to process tasks or lifecycle operations
             }
 
-            // no tasks, check for sleeping state
+            if (lifecycle_asleep) {
+                condition_tasks.wait(lock, [&]{
+                    return !running || (lifecycle_transition && n_inflight == 0);
+                });
+                if (!running) {
+                    break;
+                }
+                break;
+            }
+
+            // no tasks, check for native sleeping state
             if (should_sleep()) {
                 QUE_INF("%s", "entering sleeping state\n");
                 sleeping = true;
@@ -357,7 +469,8 @@ void server_queue::start_loop(int64_t idle_sleep_ms) {
             } else {
                 // wait for new tasks or timeout for checking sleeping condition
                 bool res = condition_tasks.wait_for(lock, max_wait_time, [&]{
-                    return (!queue_tasks.empty() || !running);
+                    return (!queue_tasks.empty() || !running ||
+                            (lifecycle_transition && n_inflight == 0));
                 });
                 if (res) {
                     break; // new task arrived or terminate
