@@ -2,8 +2,18 @@
 #include "ggml-cuda-vmm.cuh"
 
 #include <cstdlib>
+#include <cstdint>
+#include <fstream>
 #include <limits>
 #include <new>
+#include <string>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 struct ggml_cuda_vmm_buffer {
     int physical_device = -1;
@@ -25,6 +35,57 @@ struct ggml_cuda_vmm_buffer {
 };
 
 #if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+
+bool ggml_cuda_vmm_can_backup(
+        size_t required_bytes,
+        size_t max_backup_bytes,
+        size_t reserve_bytes) {
+    if (required_bytes == 0 || required_bytes > max_backup_bytes) {
+        return false;
+    }
+
+    size_t available_bytes = 0;
+
+#if defined(__linux__)
+    std::ifstream meminfo("/proc/meminfo");
+    if (!meminfo) {
+        return false;
+    }
+
+    std::string key;
+    std::string unit;
+    uint64_t available_kb = 0;
+    bool found = false;
+
+    while (meminfo >> key >> available_kb >> unit) {
+        if (key == "MemAvailable:") {
+            found = unit == "kB";
+            break;
+        }
+    }
+
+    if (!found || available_kb > std::numeric_limits<size_t>::max() / 1024) {
+        return false;
+    }
+
+    available_bytes = static_cast<size_t>(available_kb) * 1024;
+#elif defined(_WIN32)
+    MEMORYSTATUSEX memory_status = {};
+    memory_status.dwLength = sizeof(memory_status);
+    if (!GlobalMemoryStatusEx(&memory_status)
+            || memory_status.ullAvailPhys > std::numeric_limits<size_t>::max()) {
+        return false;
+    }
+
+    available_bytes = static_cast<size_t>(memory_status.ullAvailPhys);
+#else
+    // Fail closed on platforms without an implemented host-memory query.
+    return false;
+#endif
+
+    return required_bytes <= available_bytes
+        && reserve_bytes <= available_bytes - required_bytes;
+}
 
 bool ggml_cuda_vmm_is_supported(int physical_device) {
     if (cuInit(0) != CUDA_SUCCESS) {
@@ -403,6 +464,10 @@ bool ggml_cuda_vmm_buffer_is_sleeping(const ggml_cuda_vmm_buffer * buffer) {
 }
 
 #else
+
+bool ggml_cuda_vmm_can_backup(size_t, size_t, size_t) {
+    return false;
+}
 
 bool ggml_cuda_vmm_is_supported(int) {
     return false;

@@ -5,6 +5,10 @@
 struct ggml_cuda_vmm_buffer;
 
 // physical_device is the physical CUDA ordinal, not llama.cpp's virtual device ID.
+bool ggml_cuda_vmm_can_backup(
+        size_t required_bytes,
+        size_t max_backup_bytes,
+        size_t reserve_bytes);
 bool ggml_cuda_vmm_is_supported(int physical_device);
 ggml_cuda_vmm_buffer * ggml_cuda_vmm_buffer_create(int physical_device, size_t size);
 

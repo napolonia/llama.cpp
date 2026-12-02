@@ -84,6 +84,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cfloat>
+#include <cerrno>
 #include <initializer_list>
 #include <limits>
 #include <map>
@@ -1071,6 +1072,49 @@ bool ggml_backend_cuda_buffer_is_vmm(ggml_backend_buffer_t buffer) {
 
     auto * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
     return ctx->vmm != nullptr;
+}
+
+static bool ggml_backend_cuda_vmm_read_memory_limit(
+        const char * name,
+        size_t default_mb,
+        size_t * limit_bytes) {
+    const char * value = std::getenv(name);
+    size_t limit_mb = default_mb;
+
+    if (value != nullptr && value[0] != '\0') {
+        errno = 0;
+        char * end = nullptr;
+        const unsigned long long parsed = std::strtoull(value, &end, 10);
+        if (errno != 0 || end == value || *end != '\0'
+                || parsed > std::numeric_limits<size_t>::max() / (1024 * 1024)) {
+            return false;
+        }
+        limit_mb = static_cast<size_t>(parsed);
+    }
+
+    if (limit_mb > std::numeric_limits<size_t>::max() / (1024 * 1024)) {
+        return false;
+    }
+
+    *limit_bytes = limit_mb * 1024 * 1024;
+    return true;
+}
+
+bool ggml_backend_cuda_buffer_vmm_can_backup(size_t required_bytes) {
+    size_t max_backup_bytes = 0;
+    size_t reserve_bytes = 0;
+
+    if (!ggml_backend_cuda_vmm_read_memory_limit(
+                "VRAMD_MAX_RAM_MB", 4096, &max_backup_bytes)
+            || !ggml_backend_cuda_vmm_read_memory_limit(
+                "VRAMD_MEMORY_RESERVE_MB", 2048, &reserve_bytes)) {
+        return false;
+    }
+
+    return ggml_cuda_vmm_can_backup(
+        required_bytes,
+        max_backup_bytes,
+        reserve_bytes);
 }
 
 bool ggml_backend_cuda_buffer_vmm_prepare_sleep(ggml_backend_buffer_t buffer) {

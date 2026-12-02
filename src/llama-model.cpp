@@ -38,6 +38,7 @@
 #include <cstring>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <regex>
@@ -2681,6 +2682,25 @@ bool llama_model::prepare_sleep() {
     const auto buffers = llama_model_collect_vmm_weight_buffers(pimpl.get());
 
     if (buffers.empty()) {
+        return false;
+    }
+
+    size_t total_backup_bytes = 0;
+    for (ggml_backend_buffer_t buffer : buffers) {
+        const size_t buffer_size = ggml_backend_buffer_get_size(buffer);
+        if (buffer_size > std::numeric_limits<size_t>::max() - total_backup_bytes) {
+            LLAMA_LOG_ERROR("%s: VMM weight backup size overflow\n", __func__);
+            return false;
+        }
+        total_backup_bytes += buffer_size;
+    }
+
+    if (!ggml_backend_cuda_buffer_vmm_can_backup(total_backup_bytes)) {
+        LLAMA_LOG_WARN(
+            "%s: refusing VMM sleep; %.1f MiB of weight backups would exceed "
+            "the configured RAM limit, available memory or reserved headroom\n",
+            __func__,
+            (double) total_backup_bytes / (1024.0 * 1024.0));
         return false;
     }
 
