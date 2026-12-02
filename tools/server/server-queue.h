@@ -19,6 +19,8 @@ struct server_queue {
 private:
     int id = 0;
     bool running  = false;
+    bool started = false;
+    bool terminated = false;
     bool sleeping = false;
     bool req_stop_sleeping = false;
     bool lifecycle_transition = false;
