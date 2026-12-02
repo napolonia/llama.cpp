@@ -1148,6 +1148,7 @@ struct common_init_result::impl {
     size_t wake_context_compute_vram_bytes = 0;
     size_t wake_context_compute_host_bytes = 0;
     bool wake_context_compute_vram_bytes_valid = false;
+    bool wake_retryable = false;
 
     // note: the order in which model, context, etc. are declared matters because their destructors will be called bottom-to-top
 
@@ -1522,6 +1523,7 @@ bool common_init_result::free_context() {
 }
 
 bool common_init_result::recreate_context() {
+    pimpl->wake_retryable = false;
     if (!pimpl->model || pimpl->context || !pimpl->context_params_valid) {
         return false;
     }
@@ -1548,6 +1550,7 @@ bool common_init_result::recreate_context() {
 
     if (!lctx) {
         COM_ERR("%s", "failed to recreate llama context\n");
+        pimpl->wake_retryable = true;
         return false;
     }
 
@@ -1580,11 +1583,38 @@ bool common_init_result::rollback_model_sleep() {
 }
 
 bool common_init_result::wake_model() {
+    pimpl->wake_retryable = false;
     return pimpl->model && pimpl->wake_context_compute_vram_bytes_valid &&
         llama_model_wake_with_context_memory(
             pimpl->model.get(),
             pimpl->wake_context_compute_vram_bytes,
-            pimpl->wake_context_compute_host_bytes);
+            pimpl->wake_context_compute_host_bytes,
+            &pimpl->wake_retryable);
+}
+
+bool common_init_result::wake_and_recreate_context() {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!wake_model()) {
+            if (attempt == 0 && pimpl->wake_retryable) {
+                COM_WRN("%s", "retained model wake failed safely; retrying once\n");
+                continue;
+            }
+            return false;
+        }
+
+        if (recreate_context()) {
+            return true;
+        }
+
+        if (attempt == 0 && pimpl->wake_retryable) {
+            COM_WRN("%s", "context recreation failed safely; retrying wake once\n");
+            continue;
+        }
+
+        return false;
+    }
+
+    return false;
 }
 
 common_sampler * common_init_result::sampler(llama_seq_id seq_id) {
