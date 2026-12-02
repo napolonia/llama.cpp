@@ -166,13 +166,19 @@ bool ggml_cuda_vmm_can_restore(
         int physical_device,
         size_t restore_bytes,
         size_t total_model_bytes,
+        size_t additional_context_compute_bytes,
         size_t max_model_bytes,
         size_t reserve_bytes) {
     if (total_model_bytes == 0 || total_model_bytes > max_model_bytes) {
         return false;
     }
 
-    if (restore_bytes == 0) {
+    if (restore_bytes > std::numeric_limits<size_t>::max() - additional_context_compute_bytes) {
+        return false;
+    }
+
+    const size_t required_bytes = restore_bytes + additional_context_compute_bytes;
+    if (required_bytes == 0) {
         return true;
     }
 
@@ -192,8 +198,8 @@ bool ggml_cuda_vmm_can_restore(
     }
 
     return total_model_bytes <= total_bytes
-        && restore_bytes <= free_bytes
-        && reserve_bytes <= free_bytes - restore_bytes;
+        && required_bytes <= free_bytes
+        && reserve_bytes <= free_bytes - required_bytes;
 }
 
 static bool ggml_cuda_vmm_release_handle(ggml_cuda_vmm_buffer * buffer) {
@@ -581,7 +587,7 @@ bool ggml_cuda_vmm_can_backup(size_t, size_t, size_t) {
     return false;
 }
 
-bool ggml_cuda_vmm_can_restore(int, size_t, size_t, size_t, size_t) {
+bool ggml_cuda_vmm_can_restore(int, size_t, size_t, size_t, size_t, size_t) {
     return false;
 }
 
