@@ -1190,6 +1190,7 @@ private:
     bool can_retain_model_for_sleep() const {
         return llama_init && ctx_tgt && model_tgt &&
             params_base.mmproj.path.empty() &&
+            !params_base.speculative.has_dft() &&
             params_base.speculative.types.empty() &&
             params_base.lora_adapters.empty() &&
             params_base.control_vectors.empty() &&
