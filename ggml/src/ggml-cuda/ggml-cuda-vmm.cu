@@ -479,7 +479,8 @@ bool ggml_cuda_vmm_buffer_wake(ggml_cuda_vmm_buffer * buffer) {
 
 bool ggml_cuda_vmm_buffer_wake_retryable(const ggml_cuda_vmm_buffer * buffer) {
     return buffer && !buffer->failed && buffer->sleeping &&
-        !buffer->mapped && !buffer->prepared && buffer->backup != nullptr;
+        !buffer->mapped && !buffer->prepared && !buffer->handle_valid &&
+        buffer->backup != nullptr;
 }
 
 static bool ggml_cuda_vmm_push_cleanup_context(int physical_device, CUdevice * device, bool * pushed) {
