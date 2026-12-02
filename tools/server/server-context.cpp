@@ -5400,7 +5400,7 @@ server_context_meta server_context::get_meta() const {
 }
 
 // generator-like API for HTTP response generation
-// may have bypass_sleep = true if the task does not use ctx_server
+// may bypass lifecycle tracking only if the task does not use ctx_server
 struct server_res_generator : server_res_spipe {
     server_response_reader rd;
     server_queue * queue_awake = nullptr; // set while this response keeps the server awake
