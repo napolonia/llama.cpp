@@ -1478,6 +1478,22 @@ bool common_init_result::recreate_context() {
     return true;
 }
 
+bool common_init_result::prepare_model_sleep() {
+    return pimpl->model && llama_model_prepare_sleep(pimpl->model.get());
+}
+
+bool common_init_result::commit_model_sleep() {
+    return pimpl->model && llama_model_commit_sleep(pimpl->model.get());
+}
+
+bool common_init_result::rollback_model_sleep() {
+    return pimpl->model && llama_model_rollback_sleep(pimpl->model.get());
+}
+
+bool common_init_result::wake_model() {
+    return pimpl->model && llama_model_wake(pimpl->model.get());
+}
+
 common_sampler * common_init_result::sampler(llama_seq_id seq_id) {
     if (seq_id < 0 || seq_id >= (int) pimpl->samplers.size()) {
         return nullptr;
