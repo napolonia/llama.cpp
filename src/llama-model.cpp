@@ -1490,45 +1490,72 @@ struct llama_model::impl {
 };
 
 #ifdef GGML_USE_CUDA
-static void llama_model_collect_vmm_weight_buffers(
+static bool llama_model_collect_vmm_weight_buffers(
         ggml_backend_buffer_t buffer,
-        std::vector<ggml_backend_buffer_t> & result) {
+        std::vector<ggml_backend_buffer_t> & result,
+        int & physical_device) {
     if (!buffer) {
-        return;
+        return true;
     }
 
     if (ggml_backend_buffer_is_multi_buffer(buffer)) {
         const size_t count = ggml_backend_multi_buffer_n_buffers(buffer);
 
         for (size_t i = 0; i < count; ++i) {
-            llama_model_collect_vmm_weight_buffers(
-                ggml_backend_multi_buffer_get_buffer(buffer, i),
-                result);
+            if (!llama_model_collect_vmm_weight_buffers(
+                    ggml_backend_multi_buffer_get_buffer(buffer, i),
+                    result,
+                    physical_device)) {
+                return false;
+            }
         }
 
-        return;
+        return true;
     }
 
     if (ggml_backend_buffer_get_usage(buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
-        return;
+        return true;
     }
 
-    if (ggml_backend_cuda_buffer_is_vmm(buffer)) {
+    if (ggml_backend_cuda_buffer_is_cuda(buffer)) {
+        if (!ggml_backend_cuda_buffer_is_vmm(buffer)) {
+            return false;
+        }
+
+        const int buffer_device =
+            ggml_backend_cuda_buffer_vmm_get_physical_device(buffer);
+        if (buffer_device < 0 ||
+            (physical_device >= 0 && physical_device != buffer_device)) {
+            return false;
+        }
+
+        physical_device = buffer_device;
         result.push_back(buffer);
+        return true;
     }
+
+    // CPU/host weights are retained in system RAM. Any other non-host
+    // weight buffer is outside the single-CUDA-device VMM sleep contract.
+    return ggml_backend_buffer_is_host(buffer);
 }
 
-static std::vector<ggml_backend_buffer_t> llama_model_collect_vmm_weight_buffers(
-        const llama_model::impl * pimpl) {
-    std::vector<ggml_backend_buffer_t> result;
+static bool llama_model_collect_vmm_weight_buffers(
+        const llama_model::impl * pimpl,
+        std::vector<ggml_backend_buffer_t> & result) {
+    int physical_device = -1;
 
     for (const auto & [ctx, buffers] : pimpl->ctxs_bufs) {
         for (const auto & buffer : buffers) {
-            llama_model_collect_vmm_weight_buffers(buffer.get(), result);
+            if (!llama_model_collect_vmm_weight_buffers(
+                    buffer.get(),
+                    result,
+                    physical_device)) {
+                return false;
+            }
         }
     }
 
-    return result;
+    return !result.empty() && physical_device >= 0;
 }
 #endif
 
@@ -2679,9 +2706,12 @@ bool llama_model::no_alloc() const {
 
 bool llama_model::prepare_sleep() {
 #ifdef GGML_USE_CUDA
-    const auto buffers = llama_model_collect_vmm_weight_buffers(pimpl.get());
-
-    if (buffers.empty()) {
+    std::vector<ggml_backend_buffer_t> buffers;
+    if (!llama_model_collect_vmm_weight_buffers(pimpl.get(), buffers)) {
+        LLAMA_LOG_WARN(
+            "%s: refusing VMM sleep; model weights are not exclusively backed "
+            "by VMM on one physical CUDA device\n",
+            __func__);
         return false;
     }
 
@@ -2721,9 +2751,8 @@ bool llama_model::prepare_sleep() {
 
 bool llama_model::commit_sleep() {
 #ifdef GGML_USE_CUDA
-    const auto buffers = llama_model_collect_vmm_weight_buffers(pimpl.get());
-
-    if (buffers.empty()) {
+    std::vector<ggml_backend_buffer_t> buffers;
+    if (!llama_model_collect_vmm_weight_buffers(pimpl.get(), buffers)) {
         return false;
     }
 
@@ -2744,9 +2773,8 @@ bool llama_model::commit_sleep() {
 
 bool llama_model::rollback_sleep() {
 #ifdef GGML_USE_CUDA
-    const auto buffers = llama_model_collect_vmm_weight_buffers(pimpl.get());
-
-    if (buffers.empty()) {
+    std::vector<ggml_backend_buffer_t> buffers;
+    if (!llama_model_collect_vmm_weight_buffers(pimpl.get(), buffers)) {
         return false;
     }
 
@@ -2766,10 +2794,49 @@ bool llama_model::rollback_sleep() {
 
 bool llama_model::wake() {
 #ifdef GGML_USE_CUDA
-    const auto buffers = llama_model_collect_vmm_weight_buffers(pimpl.get());
-
-    if (buffers.empty()) {
+    std::vector<ggml_backend_buffer_t> buffers;
+    if (!llama_model_collect_vmm_weight_buffers(pimpl.get(), buffers)) {
         return false;
+    }
+
+    size_t total_model_bytes = 0;
+    size_t restore_bytes = 0;
+
+    for (ggml_backend_buffer_t buffer : buffers) {
+        const size_t mapped_size =
+            ggml_backend_cuda_buffer_vmm_get_mapped_size(buffer);
+        if (mapped_size == 0 ||
+            mapped_size > std::numeric_limits<size_t>::max() - total_model_bytes) {
+            LLAMA_LOG_WARN("%s: invalid or overflowing VMM mapped size during wake\n", __func__);
+            return false;
+        }
+
+        total_model_bytes += mapped_size;
+        if (ggml_backend_cuda_buffer_vmm_is_sleeping(buffer)) {
+            if (mapped_size >
+                std::numeric_limits<size_t>::max() - restore_bytes) {
+                LLAMA_LOG_WARN("%s: VMM restore size overflow\n", __func__);
+                return false;
+            }
+            restore_bytes += mapped_size;
+        }
+    }
+
+    if (restore_bytes > 0) {
+        const int physical_device =
+            ggml_backend_cuda_buffer_vmm_get_physical_device(buffers.front());
+        if (!ggml_backend_cuda_buffer_vmm_can_restore(
+                physical_device,
+                restore_bytes,
+                total_model_bytes)) {
+            LLAMA_LOG_WARN(
+                "%s: refusing VMM wake; %.1f MiB must be restored with "
+                "%.1f MiB total model VMM weights and configured VRAM headroom\n",
+                __func__,
+                (double) restore_bytes / (1024.0 * 1024.0),
+                (double) total_model_bytes / (1024.0 * 1024.0));
+            return false;
+        }
     }
 
     std::vector<ggml_backend_buffer_t> awakened;

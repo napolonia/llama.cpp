@@ -162,6 +162,40 @@ static bool ggml_cuda_vmm_set_device(int physical_device) {
     return cudaSetDevice(physical_device) == cudaSuccess;
 }
 
+bool ggml_cuda_vmm_can_restore(
+        int physical_device,
+        size_t restore_bytes,
+        size_t total_model_bytes,
+        size_t max_model_bytes,
+        size_t reserve_bytes) {
+    if (total_model_bytes == 0 || total_model_bytes > max_model_bytes) {
+        return false;
+    }
+
+    if (restore_bytes == 0) {
+        return true;
+    }
+
+    if (!ggml_cuda_vmm_set_device(physical_device)) {
+        return false;
+    }
+
+    size_t free_bytes = 0;
+    size_t total_bytes = 0;
+    const cudaError_t status = cudaMemGetInfo(&free_bytes, &total_bytes);
+    if (status != cudaSuccess || total_bytes == 0) {
+        GGML_LOG_WARN(
+            "%s: cudaMemGetInfo failed during VMM wake preflight (error %d)\n",
+            __func__,
+            (int) status);
+        return false;
+    }
+
+    return total_model_bytes <= total_bytes
+        && restore_bytes <= free_bytes
+        && reserve_bytes <= free_bytes - restore_bytes;
+}
+
 static bool ggml_cuda_vmm_release_handle(ggml_cuda_vmm_buffer * buffer) {
     if (!buffer->handle_valid) {
         return true;
@@ -537,9 +571,17 @@ bool ggml_cuda_vmm_buffer_is_sleeping(const ggml_cuda_vmm_buffer * buffer) {
     return buffer && buffer->sleeping;
 }
 
+size_t ggml_cuda_vmm_buffer_get_mapped_size(const ggml_cuda_vmm_buffer * buffer) {
+    return buffer ? buffer->mapped_size : 0;
+}
+
 #else
 
 bool ggml_cuda_vmm_can_backup(size_t, size_t, size_t) {
+    return false;
+}
+
+bool ggml_cuda_vmm_can_restore(int, size_t, size_t, size_t, size_t) {
     return false;
 }
 
@@ -578,6 +620,10 @@ void * ggml_cuda_vmm_buffer_get_ptr(ggml_cuda_vmm_buffer *) {
 
 bool ggml_cuda_vmm_buffer_is_sleeping(const ggml_cuda_vmm_buffer *) {
     return false;
+}
+
+size_t ggml_cuda_vmm_buffer_get_mapped_size(const ggml_cuda_vmm_buffer *) {
+    return 0;
 }
 
 #endif

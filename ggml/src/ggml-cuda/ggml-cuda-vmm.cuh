@@ -9,6 +9,12 @@ bool ggml_cuda_vmm_can_backup(
         size_t required_bytes,
         size_t max_backup_bytes,
         size_t reserve_bytes);
+bool ggml_cuda_vmm_can_restore(
+        int physical_device,
+        size_t restore_bytes,
+        size_t total_model_bytes,
+        size_t max_model_bytes,
+        size_t reserve_bytes);
 bool ggml_cuda_vmm_is_supported(int physical_device);
 ggml_cuda_vmm_buffer * ggml_cuda_vmm_buffer_create(int physical_device, size_t size);
 
@@ -21,3 +27,4 @@ bool ggml_cuda_vmm_buffer_destroy(ggml_cuda_vmm_buffer * buffer);
 
 void * ggml_cuda_vmm_buffer_get_ptr(ggml_cuda_vmm_buffer * buffer);
 bool ggml_cuda_vmm_buffer_is_sleeping(const ggml_cuda_vmm_buffer * buffer);
+size_t ggml_cuda_vmm_buffer_get_mapped_size(const ggml_cuda_vmm_buffer * buffer);

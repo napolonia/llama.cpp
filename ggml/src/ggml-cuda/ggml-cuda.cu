@@ -1054,6 +1054,10 @@ static bool ggml_backend_buffer_is_cuda(ggml_backend_buffer_t buffer) {
     return buffer->iface.free_buffer == ggml_backend_cuda_buffer_free_buffer;
 }
 
+bool ggml_backend_cuda_buffer_is_cuda(ggml_backend_buffer_t buffer) {
+    return buffer != nullptr && ggml_backend_buffer_is_cuda(buffer);
+}
+
 static ggml_backend_cuda_buffer_context * ggml_backend_cuda_buffer_get_vmm_weight_context(
         ggml_backend_buffer_t buffer) {
     if (!buffer || !ggml_backend_buffer_is_cuda(buffer) ||
@@ -1072,6 +1076,33 @@ bool ggml_backend_cuda_buffer_is_vmm(ggml_backend_buffer_t buffer) {
 
     auto * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
     return ctx->vmm != nullptr;
+}
+
+int ggml_backend_cuda_buffer_vmm_get_physical_device(ggml_backend_buffer_t buffer) {
+    if (!ggml_backend_cuda_buffer_is_vmm(buffer)) {
+        return -1;
+    }
+
+    auto * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+    return ggml_cuda_get_physical_device(ctx->device);
+}
+
+bool ggml_backend_cuda_buffer_vmm_is_sleeping(ggml_backend_buffer_t buffer) {
+    if (!ggml_backend_cuda_buffer_is_vmm(buffer)) {
+        return false;
+    }
+
+    auto * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+    return ggml_cuda_vmm_buffer_is_sleeping(ctx->vmm);
+}
+
+size_t ggml_backend_cuda_buffer_vmm_get_mapped_size(ggml_backend_buffer_t buffer) {
+    if (!ggml_backend_cuda_buffer_is_vmm(buffer)) {
+        return 0;
+    }
+
+    auto * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+    return ggml_cuda_vmm_buffer_get_mapped_size(ctx->vmm);
 }
 
 static bool ggml_backend_cuda_vmm_read_memory_limit(
@@ -1114,6 +1145,28 @@ bool ggml_backend_cuda_buffer_vmm_can_backup(size_t required_bytes) {
     return ggml_cuda_vmm_can_backup(
         required_bytes,
         max_backup_bytes,
+        reserve_bytes);
+}
+
+bool ggml_backend_cuda_buffer_vmm_can_restore(
+        int physical_device,
+        size_t restore_bytes,
+        size_t total_model_bytes) {
+    size_t max_vram_bytes = 0;
+    size_t reserve_bytes = 0;
+
+    if (!ggml_backend_cuda_vmm_read_memory_limit(
+                "VRAMD_MAX_VRAM_MB", 1800, &max_vram_bytes)
+            || !ggml_backend_cuda_vmm_read_memory_limit(
+                "VRAMD_MINIMUM_FREE_VRAM_MB", 512, &reserve_bytes)) {
+        return false;
+    }
+
+    return ggml_cuda_vmm_can_restore(
+        physical_device,
+        restore_bytes,
+        total_model_bytes,
+        max_vram_bytes,
         reserve_bytes);
 }
 

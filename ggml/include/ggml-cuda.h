@@ -27,8 +27,16 @@ GGML_BACKEND_API bool ggml_backend_is_cuda(ggml_backend_t backend);
 // device buffer
 GGML_BACKEND_API ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device);
 GGML_BACKEND_API ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type_vmm(int device);
+GGML_BACKEND_API bool ggml_backend_cuda_buffer_is_cuda(ggml_backend_buffer_t buffer);
 GGML_BACKEND_API bool ggml_backend_cuda_buffer_is_vmm(ggml_backend_buffer_t buffer);
+GGML_BACKEND_API int ggml_backend_cuda_buffer_vmm_get_physical_device(ggml_backend_buffer_t buffer);
+GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_is_sleeping(ggml_backend_buffer_t buffer);
+GGML_BACKEND_API size_t ggml_backend_cuda_buffer_vmm_get_mapped_size(ggml_backend_buffer_t buffer);
 GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_can_backup(size_t required_bytes);
+GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_can_restore(
+        int physical_device,
+        size_t restore_bytes,
+        size_t total_model_bytes);
 GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_prepare_sleep(ggml_backend_buffer_t buffer);
 GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_commit_sleep(ggml_backend_buffer_t buffer);
 GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_rollback_sleep(ggml_backend_buffer_t buffer);
