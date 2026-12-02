@@ -1035,7 +1035,9 @@ struct ggml_backend_cuda_buffer_context {
 
     ~ggml_backend_cuda_buffer_context() {
         if (vmm != nullptr) {
-            ggml_cuda_vmm_buffer_destroy(vmm);
+            if (!ggml_cuda_vmm_buffer_destroy(vmm)) {
+                GGML_LOG_ERROR("%s: CUDA VMM buffer resources could not be fully released\n", __func__);
+            }
         } else if (dev_ptr != nullptr) {
             CUDA_CHECK(cudaFree(dev_ptr));
         }
