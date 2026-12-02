@@ -327,7 +327,9 @@ static void ggml_cuda_vmm_pop_cleanup_context(CUdevice device, bool pushed) {
 
     CUcontext context;
     if (cuCtxPopCurrent(&context) != CUDA_SUCCESS) {
-        GGML_LOG_ERROR("%s: failed to pop CUDA cleanup context\n", __func__);
+        // Do not release a primary context that may still be current.
+        GGML_LOG_ERROR("%s: failed to pop CUDA cleanup context; retaining primary-context reference\n", __func__);
+        return;
     }
 
     if (cuDevicePrimaryCtxRelease(device) != CUDA_SUCCESS) {
@@ -343,6 +345,10 @@ bool ggml_cuda_vmm_buffer_destroy(ggml_cuda_vmm_buffer * buffer) {
     CUdevice device;
     bool pushed = false;
     bool success = ggml_cuda_vmm_push_cleanup_context(buffer->physical_device, &device, &pushed);
+    if (!success) {
+        GGML_LOG_ERROR("%s: unable to activate CUDA device %d for VMM resource cleanup\n",
+                __func__, buffer->physical_device);
+    }
 
     if (success && buffer->mapped) {
         const CUresult result = cuMemUnmap(buffer->address, buffer->mapped_size);
