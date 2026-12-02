@@ -2770,9 +2770,6 @@ bool llama_model::wake() {
             if (prepared) {
                 for (ggml_backend_buffer_t restored : awakened) {
                     if (!ggml_backend_cuda_buffer_vmm_commit_sleep(restored)) {
-                        if (!ggml_backend_cuda_buffer_vmm_rollback_sleep(restored)) {
-                            LLAMA_LOG_ERROR("%s: failed to roll back a partially re-slept model weight buffer\n", __func__);
-                        }
                         prepared = false;
                         break;
                     }
