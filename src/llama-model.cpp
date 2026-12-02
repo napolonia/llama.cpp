@@ -2073,7 +2073,10 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         if (!ml.no_alloc) {
             for (int device = 0; device < ggml_backend_cuda_get_device_count(); ++device) {
                 if (buft == ggml_backend_cuda_buffer_type(device)) {
-                    buft = ggml_backend_cuda_buffer_type_vmm(device);
+                    ggml_backend_buffer_type_t vmm_buft = ggml_backend_cuda_buffer_type_vmm(device);
+                    if (vmm_buft != nullptr) {
+                        buft = vmm_buft;
+                    }
                     break;
                 }
             }
