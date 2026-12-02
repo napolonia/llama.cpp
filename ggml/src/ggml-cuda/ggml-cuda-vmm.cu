@@ -26,6 +26,27 @@ struct ggml_cuda_vmm_buffer {
 
 #if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
+bool ggml_cuda_vmm_is_supported(int physical_device) {
+    if (cuInit(0) != CUDA_SUCCESS) {
+        return false;
+    }
+
+    CUdevice device;
+    if (cuDeviceGet(&device, physical_device) != CUDA_SUCCESS) {
+        return false;
+    }
+
+    int supported = 0;
+    if (cuDeviceGetAttribute(
+            &supported,
+            CU_DEVICE_ATTRIBUTE_VIRTUAL_ADDRESS_MANAGEMENT_SUPPORTED,
+            device) != CUDA_SUCCESS) {
+        return false;
+    }
+
+    return supported != 0;
+}
+
 static bool ggml_cuda_vmm_set_device(int physical_device) {
     return cudaSetDevice(physical_device) == cudaSuccess;
 }
@@ -307,6 +328,10 @@ bool ggml_cuda_vmm_buffer_is_sleeping(const ggml_cuda_vmm_buffer * buffer) {
 }
 
 #else
+
+bool ggml_cuda_vmm_is_supported(int) {
+    return false;
+}
 
 ggml_cuda_vmm_buffer * ggml_cuda_vmm_buffer_create(int, size_t) {
     return nullptr;
