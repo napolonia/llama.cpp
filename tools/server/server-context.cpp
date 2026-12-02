@@ -1198,7 +1198,8 @@ private:
             params_base.speculative.types.empty() &&
             params_base.lora_adapters.empty() &&
             params_base.control_vectors.empty() &&
-            !params_base.sampling.backend_sampling;
+            !params_base.sampling.backend_sampling &&
+            decision.type == COMMON_DECISION_TYPE_NONE;
     }
 
     bool sleep_model_at_idle() {
