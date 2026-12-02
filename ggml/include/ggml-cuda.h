@@ -36,7 +36,8 @@ GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_can_backup(size_t required_by
 GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_can_restore(
         int physical_device,
         size_t restore_bytes,
-        size_t total_model_bytes);
+        size_t total_model_bytes,
+        size_t additional_context_compute_bytes);
 GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_prepare_sleep(ggml_backend_buffer_t buffer);
 GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_commit_sleep(ggml_backend_buffer_t buffer);
 GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_rollback_sleep(ggml_backend_buffer_t buffer);
