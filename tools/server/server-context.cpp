@@ -1465,10 +1465,11 @@ private:
         }
 
         if (is_resume && llama_init) {
-            // Custom WAKE restores the retained model before recreating its context.
+            // Custom WAKE restores the retained model, retries one safe
+            // failure internally, and returns only after context recreation.
             if (!llama_init->wake_and_recreate_context()) {
                 if (require_retained) {
-                    SRV_ERR("%s", "failed to wake retained model or recreate its context\n");
+                    SRV_ERR("%s", "failed to wake retained model or recreate its context after the safe retry\n");
                     return false;
                 }
 
