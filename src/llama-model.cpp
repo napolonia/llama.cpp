@@ -4362,6 +4362,22 @@ void llama_model_set_attn_rot(struct llama_model * model, bool value) {
     model->attn_rot = value;
 }
 
+bool llama_model_prepare_sleep(struct llama_model * model) {
+    return model && model->prepare_sleep();
+}
+
+bool llama_model_commit_sleep(struct llama_model * model) {
+    return model && model->commit_sleep();
+}
+
+bool llama_model_rollback_sleep(struct llama_model * model) {
+    return model && model->rollback_sleep();
+}
+
+bool llama_model_wake(struct llama_model * model) {
+    return model && model->wake();
+}
+
 //
 // llama_model_base
 //
