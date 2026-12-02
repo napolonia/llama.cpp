@@ -1034,7 +1034,9 @@ struct llama_model {
     bool prepare_sleep();
     bool commit_sleep();
     bool rollback_sleep();
-    bool wake(size_t additional_context_compute_bytes = 0);
+    bool wake(
+            size_t additional_context_compute_vram_bytes = 0,
+            size_t additional_context_compute_host_bytes = 0);
 
     // total number of parameters in the model
     uint64_t n_elements() const;

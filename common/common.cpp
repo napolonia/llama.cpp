@@ -1146,6 +1146,7 @@ struct common_init_result::impl {
     common_cpu_params cpuparams_batch;
     bool context_params_valid = false;
     size_t wake_context_compute_vram_bytes = 0;
+    size_t wake_context_compute_host_bytes = 0;
     bool wake_context_compute_vram_bytes_valid = false;
 
     // note: the order in which model, context, etc. are declared matters because their destructors will be called bottom-to-top
@@ -1427,23 +1428,38 @@ llama_context * common_init_result::context() {
     return pimpl->context.get();
 }
 
-static bool common_init_result_measure_context_compute_vram(
+static bool common_init_result_measure_context_compute_memory(
         const llama_model * model,
         const llama_context * context,
-        size_t & required_bytes) {
+        size_t & required_vram_bytes,
+        size_t & required_host_bytes) {
     if (!model || !context) {
         return false;
     }
 
-    size_t total_bytes = 0;
+    size_t total_vram_bytes = 0;
+    size_t total_host_bytes = 0;
     ggml_backend_dev_t context_device = nullptr;
 
     // Capture the real context/KV and scheduler compute allocations before
-    // destroying the context. Host buffers are not part of the VRAM preflight.
+    // destroying the context. Host buffers are checked after VMM backups
+    // have been released during wake.
     const llama_memory_breakdown breakdown = llama_get_memory_breakdown(context);
     for (const auto & [buft, usage] : breakdown) {
-        if (ggml_backend_buft_is_host(buft) ||
-            (usage.context == 0 && usage.compute == 0)) {
+        if (usage.context == 0 && usage.compute == 0) {
+            continue;
+        }
+
+        if (usage.context > std::numeric_limits<size_t>::max() - usage.compute) {
+            return false;
+        }
+        const size_t buffer_bytes = usage.context + usage.compute;
+
+        if (ggml_backend_buft_is_host(buft)) {
+            if (buffer_bytes > std::numeric_limits<size_t>::max() - total_host_bytes) {
+                return false;
+            }
+            total_host_bytes += buffer_bytes;
             continue;
         }
 
@@ -1457,26 +1473,22 @@ static bool common_init_result_measure_context_compute_vram(
         }
         context_device = dev;
 
-        if (usage.context > std::numeric_limits<size_t>::max() - usage.compute) {
+        if (buffer_bytes > std::numeric_limits<size_t>::max() - total_vram_bytes) {
             return false;
         }
-
-        const size_t buffer_bytes = usage.context + usage.compute;
-        if (buffer_bytes > std::numeric_limits<size_t>::max() - total_bytes) {
-            return false;
-        }
-        total_bytes += buffer_bytes;
+        total_vram_bytes += buffer_bytes;
     }
 
     // Retained VMM weights currently support one logical CUDA device. Refuse
-    // sleep if context/compute allocations would need a different device map.
-    if (total_bytes > 0 &&
+    // sleep if GPU context/compute allocations need a different device map.
+    if (total_vram_bytes > 0 &&
         (llama_model_n_devices(model) != 1 ||
          llama_model_get_device(model, 0) != context_device)) {
         return false;
     }
 
-    required_bytes = total_bytes;
+    required_vram_bytes = total_vram_bytes;
+    required_host_bytes = total_host_bytes;
     return true;
 }
 
@@ -1487,15 +1499,18 @@ bool common_init_result::free_context() {
 
     pimpl->wake_context_compute_vram_bytes_valid = false;
     size_t context_compute_vram_bytes = 0;
-    if (!common_init_result_measure_context_compute_vram(
+    size_t context_compute_host_bytes = 0;
+    if (!common_init_result_measure_context_compute_memory(
             pimpl->model.get(),
             pimpl->context.get(),
-            context_compute_vram_bytes)) {
-        COM_ERR("%s", "cannot safely capture context/compute VRAM requirements before sleep\n");
+            context_compute_vram_bytes,
+            context_compute_host_bytes)) {
+        COM_ERR("%s", "cannot safely capture context/compute memory requirements before sleep\n");
         return false;
     }
 
     pimpl->wake_context_compute_vram_bytes = context_compute_vram_bytes;
+    pimpl->wake_context_compute_host_bytes = context_compute_host_bytes;
     pimpl->wake_context_compute_vram_bytes_valid = true;
 
     llama_detach_threadpool(pimpl->context.get());
@@ -1546,6 +1561,7 @@ bool common_init_result::recreate_context() {
         pimpl->cpuparams_batch);
 
     pimpl->wake_context_compute_vram_bytes = 0;
+    pimpl->wake_context_compute_host_bytes = 0;
     pimpl->wake_context_compute_vram_bytes_valid = false;
 
     return true;
@@ -1567,7 +1583,8 @@ bool common_init_result::wake_model() {
     return pimpl->model && pimpl->wake_context_compute_vram_bytes_valid &&
         llama_model_wake_with_context_memory(
             pimpl->model.get(),
-            pimpl->wake_context_compute_vram_bytes);
+            pimpl->wake_context_compute_vram_bytes,
+            pimpl->wake_context_compute_host_bytes);
 }
 
 common_sampler * common_init_result::sampler(llama_seq_id seq_id) {

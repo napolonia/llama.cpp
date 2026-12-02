@@ -86,15 +86,10 @@ static bool ggml_cuda_vmm_retry_orphaned_buffers() {
     return success;
 }
 
-bool ggml_cuda_vmm_can_backup(
-        size_t required_bytes,
-        size_t max_backup_bytes,
-        size_t reserve_bytes) {
-    if (required_bytes == 0 || required_bytes > max_backup_bytes) {
+static bool ggml_cuda_vmm_get_available_host_memory(size_t * available_bytes) {
+    if (!available_bytes) {
         return false;
     }
-
-    size_t available_bytes = 0;
 
 #if defined(__linux__)
     std::ifstream meminfo("/proc/meminfo");
@@ -118,7 +113,8 @@ bool ggml_cuda_vmm_can_backup(
         return false;
     }
 
-    available_bytes = static_cast<size_t>(available_kb) * 1024;
+    *available_bytes = static_cast<size_t>(available_kb) * 1024;
+    return true;
 #elif defined(_WIN32)
     MEMORYSTATUSEX memory_status = {};
     memory_status.dwLength = sizeof(memory_status);
@@ -127,11 +123,42 @@ bool ggml_cuda_vmm_can_backup(
         return false;
     }
 
-    available_bytes = static_cast<size_t>(memory_status.ullAvailPhys);
+    *available_bytes = static_cast<size_t>(memory_status.ullAvailPhys);
+    return true;
 #else
     // Fail closed on platforms without an implemented host-memory query.
     return false;
 #endif
+}
+
+bool ggml_cuda_vmm_can_backup(
+        size_t required_bytes,
+        size_t max_backup_bytes,
+        size_t reserve_bytes) {
+    if (required_bytes == 0 || required_bytes > max_backup_bytes) {
+        return false;
+    }
+
+    size_t available_bytes = 0;
+    if (!ggml_cuda_vmm_get_available_host_memory(&available_bytes)) {
+        return false;
+    }
+
+    return required_bytes <= available_bytes
+        && reserve_bytes <= available_bytes - required_bytes;
+}
+
+bool ggml_cuda_vmm_can_allocate_host(
+        size_t required_bytes,
+        size_t reserve_bytes) {
+    if (required_bytes == 0) {
+        return true;
+    }
+
+    size_t available_bytes = 0;
+    if (!ggml_cuda_vmm_get_available_host_memory(&available_bytes)) {
+        return false;
+    }
 
     return required_bytes <= available_bytes
         && reserve_bytes <= available_bytes - required_bytes;
@@ -584,6 +611,10 @@ size_t ggml_cuda_vmm_buffer_get_mapped_size(const ggml_cuda_vmm_buffer * buffer)
 #else
 
 bool ggml_cuda_vmm_can_backup(size_t, size_t, size_t) {
+    return false;
+}
+
+bool ggml_cuda_vmm_can_allocate_host(size_t, size_t) {
     return false;
 }
 
