@@ -1202,6 +1202,11 @@ bool ggml_backend_cuda_buffer_vmm_wake(ggml_backend_buffer_t buffer) {
     return ctx && ggml_cuda_vmm_buffer_wake(ctx->vmm);
 }
 
+bool ggml_backend_cuda_buffer_vmm_wake_retryable(ggml_backend_buffer_t buffer) {
+    auto * ctx = ggml_backend_cuda_buffer_get_vmm_weight_context(buffer);
+    return ctx && ggml_cuda_vmm_buffer_wake_retryable(ctx->vmm);
+}
+
 static void * ggml_backend_cuda_buffer_get_base(ggml_backend_buffer_t buffer) {
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
     return ctx->dev_ptr;

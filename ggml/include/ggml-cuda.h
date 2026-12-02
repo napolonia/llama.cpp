@@ -43,6 +43,7 @@ GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_prepare_sleep(ggml_backend_bu
 GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_commit_sleep(ggml_backend_buffer_t buffer);
 GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_rollback_sleep(ggml_backend_buffer_t buffer);
 GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_wake(ggml_backend_buffer_t buffer);
+GGML_BACKEND_API bool ggml_backend_cuda_buffer_vmm_wake_retryable(ggml_backend_buffer_t buffer);
 
 // conduct allreduce operation between devices
 GGML_BACKEND_API bool ggml_backend_cuda_allreduce_tensor(ggml_backend_t * backends, struct ggml_tensor ** tensors, size_t n_backends);

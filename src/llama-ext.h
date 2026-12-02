@@ -132,12 +132,13 @@ LLAMA_API bool llama_model_commit_sleep(struct llama_model * model);
 LLAMA_API bool llama_model_rollback_sleep(struct llama_model * model);
 LLAMA_API bool llama_model_wake(struct llama_model * model);
 // Preflight additional VRAM and host RAM needed to recreate context resources.
-// A false result must not resume inference; host-memory failure may occur
-// after weights are restored, so the caller must fully unload the model.
+// A false result must never resume inference. If retryable is true, the
+// caller may retry once; otherwise, or after a failed retry, it must unload.
 LLAMA_API bool llama_model_wake_with_context_memory(
         struct llama_model * model,
         size_t additional_context_compute_vram_bytes,
-        size_t additional_context_compute_host_bytes);
+        size_t additional_context_compute_host_bytes,
+        bool * retryable = nullptr);
 
 // span id of an entry, 0 (default) = no span
 // a span is one run of entries in one sequence, a batch with spans must fit in one ubatch

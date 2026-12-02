@@ -2794,7 +2794,12 @@ bool llama_model::rollback_sleep() {
 
 bool llama_model::wake(
         size_t additional_context_compute_vram_bytes,
-        size_t additional_context_compute_host_bytes) {
+        size_t additional_context_compute_host_bytes,
+        bool * retryable) {
+    if (retryable) {
+        *retryable = false;
+    }
+
 #ifdef GGML_USE_CUDA
     std::vector<ggml_backend_buffer_t> buffers;
     if (!llama_model_collect_vmm_weight_buffers(pimpl.get(), buffers)) {
@@ -2838,6 +2843,9 @@ bool llama_model::wake(
                 __func__,
                 (double) restore_bytes / (1024.0 * 1024.0),
                 (double) additional_context_compute_vram_bytes / (1024.0 * 1024.0));
+            if (retryable) {
+                *retryable = true;
+            }
             return false;
         }
     }
@@ -2847,8 +2855,10 @@ bool llama_model::wake(
 
     for (ggml_backend_buffer_t buffer : buffers) {
         if (!ggml_backend_cuda_buffer_vmm_wake(buffer)) {
-            // Keep the model consistently asleep if a later buffer cannot wake.
-            // Re-sleep every buffer already restored in this attempt.
+            // Retry only if the failed buffer still has a valid sleeping backup.
+            // Reconcile every buffer already restored in this attempt as well.
+            bool retryable_failure =
+                ggml_backend_cuda_buffer_vmm_wake_retryable(buffer);
             bool prepared = true;
             for (ggml_backend_buffer_t restored : awakened) {
                 if (!ggml_backend_cuda_buffer_vmm_prepare_sleep(restored)) {
@@ -2876,8 +2886,12 @@ bool llama_model::wake(
                 if (!rollback_ok) {
                     LLAMA_LOG_ERROR("%s: model weight buffers may be left in a mixed state after wake failure\n", __func__);
                 }
+                retryable_failure = retryable_failure && rollback_ok;
             }
 
+            if (retryable) {
+                *retryable = retryable_failure;
+            }
             return false;
         }
 
@@ -2886,8 +2900,8 @@ bool llama_model::wake(
 
     // VMM weight backups have now been released. Check that the host-side
     // context/KV/compute allocations can be recreated while preserving the
-    // configured system-RAM reserve. Failure leaves weights awake, so the
-    // server must quarantine and fully unload this worker.
+    // configured system-RAM reserve. A failed check leaves weights awake;
+    // the caller may retry once, but must unload if the retry also fails.
     if (additional_context_compute_host_bytes > 0 &&
         !ggml_backend_cuda_buffer_vmm_can_allocate_host(additional_context_compute_host_bytes)) {
         LLAMA_LOG_WARN(
@@ -2895,6 +2909,9 @@ bool llama_model::wake(
             "memory is not available with configured RAM headroom\n",
             __func__,
             (double) additional_context_compute_host_bytes / (1024.0 * 1024.0));
+        if (retryable) {
+            *retryable = true;
+        }
         return false;
     }
 
@@ -4479,16 +4496,21 @@ bool llama_model_rollback_sleep(struct llama_model * model) {
 }
 
 bool llama_model_wake(struct llama_model * model) {
-    return llama_model_wake_with_context_memory(model, 0, 0);
+    return llama_model_wake_with_context_memory(model, 0, 0, nullptr);
 }
 
 bool llama_model_wake_with_context_memory(
         struct llama_model * model,
         size_t additional_context_compute_vram_bytes,
-        size_t additional_context_compute_host_bytes) {
+        size_t additional_context_compute_host_bytes,
+        bool * retryable) {
+    if (retryable) {
+        *retryable = false;
+    }
     return model && model->wake(
         additional_context_compute_vram_bytes,
-        additional_context_compute_host_bytes);
+        additional_context_compute_host_bytes,
+        retryable);
 }
 
 //
