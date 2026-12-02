@@ -1164,7 +1164,8 @@ private:
     std::set<std::string> model_aliases; // additional names for the model
     std::set<std::string> model_tags;    // informational tags
 
-    bool sleeping = false;
+    bool sleeping = false; // native llama.cpp idle-sleep state
+    bool model_asleep = false; // betterVRAMd-controlled VMM weight sleep state
 
     int64_t t_last_load_progress_ms = 0;
 
@@ -1182,6 +1183,99 @@ private:
 
         mtmd_free(mctx);
         mctx = nullptr;
+    }
+
+    bool can_retain_model_for_sleep() const {
+        return llama_init && ctx_tgt && model_tgt &&
+            params_base.mmproj.path.empty() &&
+            params_base.speculative.types.empty() &&
+            params_base.lora_adapters.empty() &&
+            params_base.control_vectors.empty() &&
+            !params_base.sampling.backend_sampling;
+    }
+
+    bool sleep_model_at_idle() {
+        if (model_asleep) {
+            return true;
+        }
+
+        // Unsupported configurations and every failed transition are
+        // quarantined until the owner stops this worker process.
+        auto quarantine = [&]() {
+            model_asleep = true;
+            queue_tasks.set_lifecycle_asleep(true);
+            return false;
+        };
+
+        if (!can_retain_model_for_sleep()) {
+            return quarantine();
+        }
+
+        for (const auto & slot : slots) {
+            if (slot.is_processing() || slot.audio_stream || slot.rt) {
+                SRV_ERR("%s", "cannot sleep model while a server slot or session is active\n");
+                return quarantine();
+            }
+        }
+
+        // Release all context-dependent slot state while ctx_tgt is still valid.
+        for (auto & slot : slots) {
+            slot.prompt_clear();
+            if (slot.callback_on_reset) {
+                slot.callback_on_reset(slot);
+            }
+            slot.reset();
+        }
+        slots.clear();
+
+        // KV cache and context-bound batch state are discarded, not preserved.
+        batch.clear();
+        prompt_cache.reset();
+
+        if (!llama_init->free_context()) {
+            SRV_ERR("%s", "failed to free inference context before model sleep\n");
+            return quarantine();
+        }
+        ctx_tgt = nullptr;
+
+        if (!llama_init->prepare_model_sleep() || !llama_init->commit_model_sleep()) {
+            SRV_ERR("%s", "failed to sleep CUDA model weight buffers\n");
+            return quarantine();
+        }
+
+        model_asleep = true;
+        queue_tasks.set_lifecycle_asleep(true);
+        return true;
+    }
+
+    bool sleep_model() {
+        bool result = false;
+        queue_tasks.run_when_idle([this, &result]() {
+            result = sleep_model_at_idle();
+        });
+        return result;
+    }
+
+    bool wake_model_at_idle() {
+        if (!model_asleep) {
+            return true;
+        }
+
+        if (!llama_init || !load_model(params_base, true)) {
+            return false;
+        }
+
+        model_asleep = false;
+        queue_tasks.set_lifecycle_asleep(false);
+        return true;
+    }
+
+    bool wake_model() {
+        bool result = false;
+        queue_tasks.run_when_idle([this, &result]() {
+            result = wake_model_at_idle();
+        });
+        return result;
     }
 
     void handle_sleeping_state(bool new_state) {
@@ -1236,12 +1330,12 @@ private:
 
     // load the model and initialize llama_context
     // this may also be called to resume from sleeping state
-    bool load_model(common_params & params) {
+    bool load_model(common_params & params, bool require_retained = false) {
         load_progress_data load_progress_text  (this, "text_model");
         load_progress_data load_progress_mmproj(this, "mmproj_model");
         load_progress_data load_progress_spec  (this, "spec_model");
 
-        const bool is_resume = sleeping;
+        const bool is_resume = sleeping || model_asleep;
 
         params_base = params;
         const auto output_limits = server_output_limits(params_base);
@@ -1338,7 +1432,25 @@ private:
             params_base.load_progress_callback_user_data = &load_progress_text;
         }
 
-        llama_init = common_init_from_params(params_base);
+        if (is_resume && llama_init) {
+            // Custom WAKE restores the retained model before recreating its context.
+            if (!llama_init->wake_model() || !llama_init->recreate_context()) {
+                if (require_retained) {
+                    SRV_ERR("%s", "failed to wake retained model or recreate its context\n");
+                    return false;
+                }
+
+                SRV_WRN("%s", "native idle resume failed; falling back to a full model reload\n");
+                destroy();
+            }
+        }
+
+        if (!llama_init) {
+            if (require_retained) {
+                return false;
+            }
+            llama_init = common_init_from_params(params_base);
+        }
 
         model_tgt = llama_init->model();
         ctx_tgt   = llama_init->context();
