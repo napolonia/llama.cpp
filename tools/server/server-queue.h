@@ -5,6 +5,9 @@
 #include <condition_variable>
 #include <deque>
 #include <exception>
+#include <functional>
+#include <future>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -18,8 +21,13 @@ private:
     bool running  = false;
     bool sleeping = false;
     bool req_stop_sleeping = false;
+    bool lifecycle_transition = false;
+    bool lifecycle_asleep = false;
     int64_t time_last_task = 0;
     int n_inflight = 0; // requests that keep the server awake, see wait_until_no_sleep()
+
+    std::function<void()> pending_lifecycle_op;
+    std::shared_ptr<std::promise<void>> pending_lifecycle_promise;
 
     // queues
     std::deque<server_task> queue_tasks;
@@ -41,6 +49,8 @@ private:
         bool yielding = false; // work() is still running on the start_loop() thread
     };
     worker_t worker;
+
+    void process_lifecycle_op();
 
     // callback functions
     std::function<bool(server_task &&, bool)> callback_new_task;
@@ -66,12 +76,18 @@ public:
     // prioritize tasks that use the specified slot (otherwise, pop the first deferred task)
     void pop_deferred_task(int id_slot);
 
-    // if sleeping, request exiting sleep state and wait until it is done
-    // returns immediately if not sleeping
-    // the server then stays awake until the caller calls release_inflight()
+    // Register a lifecycle operation to run on the server loop thread
+    // after all in-flight requests and slot updates have completed.
+    void run_when_idle(std::function<void()> operation);
+
+    // Mark the model unavailable to ordinary requests while its weights sleep.
+    void set_lifecycle_asleep(bool asleep);
+
+    // Wait until native sleep and custom lifecycle transitions have ended.
+    // The server then stays protected until the caller calls release_inflight().
     void wait_until_no_sleep();
 
-    // let the server sleep again once the caller no longer uses the server state
+    // Release the request's in-flight protection.
     void release_inflight();
 
     bool is_sleeping() {
