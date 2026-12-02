@@ -2900,8 +2900,8 @@ bool llama_model::wake(
 
     // VMM weight backups have now been released. Check that the host-side
     // context/KV/compute allocations can be recreated while preserving the
-    // configured system-RAM reserve. Failure leaves weights awake, so the
-    // server must quarantine and fully unload this worker.
+    // configured system-RAM reserve. A failed check leaves weights awake;
+    // the caller may retry once, but must unload if the retry also fails.
     if (additional_context_compute_host_bytes > 0 &&
         !ggml_backend_cuda_buffer_vmm_can_allocate_host(additional_context_compute_host_bytes)) {
         LLAMA_LOG_WARN(
