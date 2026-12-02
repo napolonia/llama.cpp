@@ -1036,6 +1036,11 @@ struct common_init_result {
     bool free_context();
     bool recreate_context();
 
+    bool prepare_model_sleep();
+    bool commit_model_sleep();
+    bool rollback_model_sleep();
+    bool wake_model();
+
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;
