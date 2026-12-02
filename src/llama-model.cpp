@@ -2794,7 +2794,12 @@ bool llama_model::rollback_sleep() {
 
 bool llama_model::wake(
         size_t additional_context_compute_vram_bytes,
-        size_t additional_context_compute_host_bytes) {
+        size_t additional_context_compute_host_bytes,
+        bool * retryable) {
+    if (retryable) {
+        *retryable = false;
+    }
+
 #ifdef GGML_USE_CUDA
     std::vector<ggml_backend_buffer_t> buffers;
     if (!llama_model_collect_vmm_weight_buffers(pimpl.get(), buffers)) {
@@ -2838,6 +2843,9 @@ bool llama_model::wake(
                 __func__,
                 (double) restore_bytes / (1024.0 * 1024.0),
                 (double) additional_context_compute_vram_bytes / (1024.0 * 1024.0));
+            if (retryable) {
+                *retryable = true;
+            }
             return false;
         }
     }
@@ -2866,6 +2874,7 @@ bool llama_model::wake(
                 }
             }
 
+            bool retryable_failure = prepared;
             if (!prepared) {
                 bool rollback_ok = true;
                 for (ggml_backend_buffer_t restored : awakened) {
@@ -2876,8 +2885,12 @@ bool llama_model::wake(
                 if (!rollback_ok) {
                     LLAMA_LOG_ERROR("%s: model weight buffers may be left in a mixed state after wake failure\n", __func__);
                 }
+                retryable_failure = rollback_ok;
             }
 
+            if (retryable) {
+                *retryable = retryable_failure;
+            }
             return false;
         }
 
@@ -2895,6 +2908,9 @@ bool llama_model::wake(
             "memory is not available with configured RAM headroom\n",
             __func__,
             (double) additional_context_compute_host_bytes / (1024.0 * 1024.0));
+        if (retryable) {
+            *retryable = true;
+        }
         return false;
     }
 
@@ -4479,16 +4495,21 @@ bool llama_model_rollback_sleep(struct llama_model * model) {
 }
 
 bool llama_model_wake(struct llama_model * model) {
-    return llama_model_wake_with_context_memory(model, 0, 0);
+    return llama_model_wake_with_context_memory(model, 0, 0, nullptr);
 }
 
 bool llama_model_wake_with_context_memory(
         struct llama_model * model,
         size_t additional_context_compute_vram_bytes,
-        size_t additional_context_compute_host_bytes) {
+        size_t additional_context_compute_host_bytes,
+        bool * retryable) {
+    if (retryable) {
+        *retryable = false;
+    }
     return model && model->wake(
         additional_context_compute_vram_bytes,
-        additional_context_compute_host_bytes);
+        additional_context_compute_host_bytes,
+        retryable);
 }
 
 //
