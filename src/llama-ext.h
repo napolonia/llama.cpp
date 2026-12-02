@@ -132,6 +132,8 @@ LLAMA_API bool llama_model_commit_sleep(struct llama_model * model);
 LLAMA_API bool llama_model_rollback_sleep(struct llama_model * model);
 LLAMA_API bool llama_model_wake(struct llama_model * model);
 // Preflight additional VRAM and host RAM needed to recreate context resources.
+// A false result must not resume inference; host-memory failure may occur
+// after weights are restored, so the caller must fully unload the model.
 LLAMA_API bool llama_model_wake_with_context_memory(
         struct llama_model * model,
         size_t additional_context_compute_vram_bytes,
