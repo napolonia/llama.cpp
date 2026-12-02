@@ -5876,7 +5876,7 @@ static json parse_tts_body(const server_http_req & req) {
 
 void server_routes::init_routes() {
     // IMPORTANT: all lambda functions must start with create_response()
-    // this is to ensure that the server_res_generator can handle sleeping case correctly
+    // this ensures requests participate in the server lifecycle admission barrier
 
     this->get_health = [this](const server_http_req &) {
         // error and loading states are handled by middleware
