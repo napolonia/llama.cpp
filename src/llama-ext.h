@@ -125,6 +125,13 @@ LLAMA_API std::vector<ggml_backend_buffer_t> llama_memory_get_buffers(const llam
 // Useful for testing purposes.
 LLAMA_API void llama_model_set_attn_rot(struct llama_model * model, bool value);
 
+// CUDA VMM weight lifecycle. These operate on model weight buffers only;
+// the caller must ensure no inference is using the model.
+LLAMA_API bool llama_model_prepare_sleep(struct llama_model * model);
+LLAMA_API bool llama_model_commit_sleep(struct llama_model * model);
+LLAMA_API bool llama_model_rollback_sleep(struct llama_model * model);
+LLAMA_API bool llama_model_wake(struct llama_model * model);
+
 // span id of an entry, 0 (default) = no span
 // a span is one run of entries in one sequence, a batch with spans must fit in one ubatch
 // with mean, cls or last pooling, each span is pooled instead of each sequence
