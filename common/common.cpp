@@ -1139,6 +1139,10 @@ static void common_init_sampler_from_model(
 struct common_init_result::impl {
     impl() = default;
     ~impl() = default;
+    llama_context_params context_params{};
+    common_cpu_params cpuparams;
+    common_cpu_params cpuparams_batch;
+    bool context_params_valid = false;
 
     // note: the order in which model, context, etc. are declared matters because their destructors will be called bottom-to-top
 
@@ -1389,6 +1393,9 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         cparams.samplers   = pimpl->samplers_seq_config.data();
         cparams.n_samplers = pimpl->samplers_seq_config.size();
     }
+    pimpl->context_params = cparams;
+    pimpl->cpuparams = params.cpuparams;
+    pimpl->cpuparams_batch = params.cpuparams_batch;
 
     llama_context * lctx = llama_init_from_model(model, cparams);
     if (lctx == NULL) {
@@ -1400,7 +1407,12 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
 
     set_process_priority(params.cpuparams.priority);
 
-    pimpl->threadpools.init(lctx, params);
+    pimpl->context_params_valid = true;
+
+    pimpl->threadpools.init(
+    lctx,
+    pimpl->cpuparams,
+    pimpl->cpuparams_batch);
 }
 
 llama_model * common_init_result::model() {
@@ -1409,6 +1421,61 @@ llama_model * common_init_result::model() {
 
 llama_context * common_init_result::context() {
     return pimpl->context.get();
+}
+
+bool common_init_result::free_context() {
+    if (!pimpl->context) {
+        return true;
+    }
+
+    llama_detach_threadpool(pimpl->context.get());
+    pimpl->threadpools.free();
+
+    pimpl->context.reset();
+
+    return true;
+}
+
+bool common_init_result::recreate_context() {
+    if (!pimpl->model || pimpl->context || !pimpl->context_params_valid) {
+        return false;
+    }
+
+    llama_context_params cparams = pimpl->context_params;
+
+    // Rebind the backend sampler configuration to its retained storage.
+    if (cparams.n_samplers > 0) {
+        cparams.samplers = pimpl->samplers_seq_config.data();
+        cparams.n_samplers = pimpl->samplers_seq_config.size();
+    } else {
+        cparams.samplers = nullptr;
+        cparams.n_samplers = 0;
+    }
+
+    // The previous context no longer exists.
+    if (cparams.ctx_other != nullptr) {
+        COM_ERR("%s", "cannot recreate a context that references another context\n");
+        return false;
+    }
+
+
+    llama_context * lctx = llama_init_from_model(pimpl->model.get(), cparams);
+
+    if (!lctx) {
+        COM_ERR("%s", "failed to recreate llama context\n");
+        return false;
+    }
+
+    pimpl->context.reset(lctx);
+
+    set_process_priority(pimpl->cpuparams.priority);
+
+    pimpl->threadpools.init(
+        lctx,
+        pimpl->cpuparams,
+        pimpl->cpuparams_batch);
+
+    return true;
 }
 
 common_sampler * common_init_result::sampler(llama_seq_id seq_id) {
@@ -1805,18 +1872,31 @@ struct ggml_threadpool_params ggml_threadpool_params_from_cpu_params(const commo
 }
 
 common_threadpools::~common_threadpools() {
-    if (!free_fn) {
-        return;
-    }
-    free_fn(threadpool);
-    free_fn(threadpool_batch);
+    free();
 }
 
-void common_threadpools::init(llama_context * ctx, const common_params & params) {
+void common_threadpools::free() {
+    if (free_fn) {
+        if (threadpool) {
+            free_fn(threadpool);
+        }
+        if (threadpool_batch) {
+            free_fn(threadpool_batch);
+        }
+    }
+
+    threadpool = nullptr;
+    threadpool_batch = nullptr;
+}
+
+void common_threadpools::init(
+        llama_context * ctx,
+        const common_cpu_params & cpuparams,
+        const common_cpu_params & cpuparams_batch) {
     GGML_ASSERT(!threadpool);
     GGML_ASSERT(!threadpool_batch);
 
-    COM_INF("llama threadpool init, n_threads = %d\n", (int) params.cpuparams.n_threads);
+    COM_INF("llama threadpool init, n_threads = %d\n", (int) cpuparams.n_threads);
 
     auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     if (!cpu_dev) {
@@ -1828,9 +1908,9 @@ void common_threadpools::init(llama_context * ctx, const common_params & params)
     free_fn = (decltype(ggml_threadpool_free) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free");
 
     struct ggml_threadpool_params tpp_batch =
-            ggml_threadpool_params_from_cpu_params(params.cpuparams_batch);
+        ggml_threadpool_params_from_cpu_params(cpuparams_batch);
     struct ggml_threadpool_params tpp =
-            ggml_threadpool_params_from_cpu_params(params.cpuparams);
+        ggml_threadpool_params_from_cpu_params(cpuparams);
 
     // each pool needs to match the respective n_threads exactly
     // see: https://github.com/ggml-org/llama.cpp/pull/27138#issuecomment-5332307332

@@ -1033,6 +1033,9 @@ struct common_init_result {
 
     std::vector<llama_adapter_lora_ptr> & lora();
 
+    bool free_context();
+    bool recreate_context();
+
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;
@@ -1072,7 +1075,11 @@ struct common_threadpools {
     common_threadpools(const common_threadpools &) = delete;
     common_threadpools & operator=(const common_threadpools &) = delete;
 
-    void init(llama_context * ctx, const common_params & params);
+    void init(
+    llama_context * ctx,
+    const common_cpu_params & cpuparams,
+    const common_cpu_params & cpuparams_batch);
+    void free();
 
 private:
     ggml_threadpool * threadpool       = nullptr;

@@ -23,7 +23,12 @@
 #include "models/models.h"
 
 #include "ggml.h"
+#ifdef GGML_USE_CUDA
+#include "ggml-cuda.h"
+#endif
 #include "ggml-cpp.h"
+
+#include "ggml-backend-impl.h"
 
 #include <algorithm>
 #include <cassert>
@@ -1483,6 +1488,50 @@ struct llama_model::impl {
     std::vector<float> tensor_split_owned;
 };
 
+#ifdef GGML_USE_CUDA
+static void llama_model_collect_vmm_weight_buffers(
+        ggml_backend_buffer_t buffer,
+        std::vector<ggml_backend_buffer_t> & result) {
+    if (!buffer) {
+        return;
+    }
+
+    if (ggml_backend_buffer_is_multi_buffer(buffer)) {
+        const size_t count = ggml_backend_multi_buffer_n_buffers(buffer);
+
+        for (size_t i = 0; i < count; ++i) {
+            llama_model_collect_vmm_weight_buffers(
+                ggml_backend_multi_buffer_get_buffer(buffer, i),
+                result);
+        }
+
+        return;
+    }
+
+    if (ggml_backend_buffer_get_usage(buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
+        return;
+    }
+
+    if (ggml_backend_cuda_buffer_is_vmm(buffer)) {
+        result.push_back(buffer);
+    }
+}
+
+static std::vector<ggml_backend_buffer_t> llama_model_collect_vmm_weight_buffers(
+        const llama_model::impl * pimpl) {
+    std::vector<ggml_backend_buffer_t> result;
+
+    for (const auto & [ctx, buffers] : pimpl->ctxs_bufs) {
+        for (const auto & buffer : buffers) {
+            llama_model_collect_vmm_weight_buffers(buffer.get(), result);
+        }
+    }
+
+    return result;
+}
+#endif
+
+
 bool llama_prec_policy::apply(ggml_tensor * res, const ggml_tensor * w) const {
     if (!res) {
         return false;
@@ -2017,6 +2066,19 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     for (auto & [ctx_key, ctx_ptr] : ml.ctx_map) {
         ggml_backend_buffer_type_t buft = ctx_key.buft;
+
+#ifdef GGML_USE_CUDA
+        // Use independently mapped CUDA VMM allocations for model weights.
+        // Keep the original buffer type during no-allocation memory-fit passes.
+        if (!ml.no_alloc) {
+            for (int device = 0; device < ggml_backend_cuda_get_device_count(); ++device) {
+                if (buft == ggml_backend_cuda_buffer_type(device)) {
+                    buft = ggml_backend_cuda_buffer_type_vmm(device);
+                    break;
+                }
+            }
+        }
+#endif
         ggml_context * ctx = ctx_ptr.get();
 
         // skip contexts without tensors
@@ -2610,6 +2672,91 @@ llama_split_mode llama_model::split_mode() const {
 bool llama_model::no_alloc() const {
     return params.no_alloc;
 }
+
+bool llama_model::prepare_sleep() {
+#ifdef GGML_USE_CUDA
+    const auto buffers = llama_model_collect_vmm_weight_buffers(pimpl.get());
+
+    if (buffers.empty()) {
+        return false;
+    }
+
+    for (ggml_backend_buffer_t buffer : buffers) {
+        if (!ggml_backend_cuda_buffer_vmm_prepare_sleep(buffer)) {
+            rollback_sleep();
+            return false;
+        }
+    }
+
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool llama_model::commit_sleep() {
+#ifdef GGML_USE_CUDA
+    const auto buffers = llama_model_collect_vmm_weight_buffers(pimpl.get());
+
+    if (buffers.empty()) {
+        return false;
+    }
+
+    for (ggml_backend_buffer_t buffer : buffers) {
+        if (!ggml_backend_cuda_buffer_vmm_commit_sleep(buffer)) {
+            rollback_sleep();
+            return false;
+        }
+    }
+
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool llama_model::rollback_sleep() {
+#ifdef GGML_USE_CUDA
+    const auto buffers = llama_model_collect_vmm_weight_buffers(pimpl.get());
+
+    if (buffers.empty()) {
+        return false;
+    }
+
+    bool success = true;
+
+    for (ggml_backend_buffer_t buffer : buffers) {
+        if (!ggml_backend_cuda_buffer_vmm_rollback_sleep(buffer)) {
+            success = false;
+        }
+    }
+
+    return success;
+#else
+    return false;
+#endif
+}
+
+bool llama_model::wake() {
+#ifdef GGML_USE_CUDA
+    const auto buffers = llama_model_collect_vmm_weight_buffers(pimpl.get());
+
+    if (buffers.empty()) {
+        return false;
+    }
+
+    for (ggml_backend_buffer_t buffer : buffers) {
+        if (!ggml_backend_cuda_buffer_vmm_wake(buffer)) {
+            return false;
+        }
+    }
+
+    return true;
+#else
+    return false;
+#endif
+}
+
 
 std::map<ggml_backend_buffer_type_t, size_t> llama_model::memory_breakdown() const {
     std::map<ggml_backend_buffer_type_t, size_t> ret;

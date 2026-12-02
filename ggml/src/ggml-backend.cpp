@@ -1147,6 +1147,24 @@ bool ggml_backend_buffer_is_multi_buffer(ggml_backend_buffer_t buffer) {
     return buffer->iface.free_buffer == ggml_backend_multi_buffer_free_buffer;
 }
 
+size_t ggml_backend_multi_buffer_n_buffers(ggml_backend_buffer_t buffer) {
+    GGML_ASSERT(buffer);
+    GGML_ASSERT(ggml_backend_buffer_is_multi_buffer(buffer));
+    ggml_backend_multi_buffer_context * ctx =
+        (ggml_backend_multi_buffer_context *) buffer->context;
+    return ctx->n_buffers;
+}
+
+ggml_backend_buffer_t ggml_backend_multi_buffer_get_buffer(
+        ggml_backend_buffer_t buffer, size_t index) {
+    GGML_ASSERT(buffer);
+    GGML_ASSERT(ggml_backend_buffer_is_multi_buffer(buffer));
+    ggml_backend_multi_buffer_context * ctx =
+        (ggml_backend_multi_buffer_context *) buffer->context;
+    GGML_ASSERT(index < ctx->n_buffers);
+    return ctx->buffers[index];
+}
+
 void ggml_backend_multi_buffer_set_usage(ggml_backend_buffer_t buffer, enum ggml_backend_buffer_usage usage) {
     GGML_ASSERT(buffer);
     GGML_ASSERT(ggml_backend_buffer_is_multi_buffer(buffer));

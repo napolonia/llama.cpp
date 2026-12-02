@@ -4,6 +4,7 @@
 
 #include "ggml-cuda/allreduce.cuh"
 #include "ggml-cuda/common.cuh"
+#include "ggml-cuda/ggml-cuda-vmm.cuh"
 #include "ggml-cuda/graph.cuh"
 #include "ggml-cuda/acc.cuh"
 #include "ggml-cuda/add-id.cuh"
@@ -1024,15 +1025,20 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
 struct ggml_backend_cuda_buffer_context {
     int device;
     void * dev_ptr = nullptr;
+    ggml_cuda_vmm_buffer * vmm = nullptr;
     std::string name;
 
-    ggml_backend_cuda_buffer_context(int device, void * dev_ptr) :
-        device(device), dev_ptr(dev_ptr),
+    ggml_backend_cuda_buffer_context(int device, void * dev_ptr, ggml_cuda_vmm_buffer * vmm = nullptr) :
+        device(device), dev_ptr(dev_ptr), vmm(vmm),
         name(GGML_CUDA_NAME + std::to_string(device)) {
     }
 
     ~ggml_backend_cuda_buffer_context() {
-        CUDA_CHECK(cudaFree(dev_ptr));
+        if (vmm != nullptr) {
+            ggml_cuda_vmm_buffer_destroy(vmm);
+        } else if (dev_ptr != nullptr) {
+            CUDA_CHECK(cudaFree(dev_ptr));
+        }
     }
 };
 
@@ -1043,6 +1049,46 @@ static void ggml_backend_cuda_buffer_free_buffer(ggml_backend_buffer_t buffer) {
 
 static bool ggml_backend_buffer_is_cuda(ggml_backend_buffer_t buffer) {
     return buffer->iface.free_buffer == ggml_backend_cuda_buffer_free_buffer;
+}
+
+static ggml_backend_cuda_buffer_context * ggml_backend_cuda_buffer_get_vmm_weight_context(
+        ggml_backend_buffer_t buffer) {
+    if (!buffer || !ggml_backend_buffer_is_cuda(buffer) ||
+        buffer->usage != GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
+        return nullptr;
+    }
+
+    auto * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+    return ctx->vmm != nullptr ? ctx : nullptr;
+}
+
+bool ggml_backend_cuda_buffer_is_vmm(ggml_backend_buffer_t buffer) {
+    if (!buffer || !ggml_backend_buffer_is_cuda(buffer)) {
+        return false;
+    }
+
+    auto * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+    return ctx->vmm != nullptr;
+}
+
+bool ggml_backend_cuda_buffer_vmm_prepare_sleep(ggml_backend_buffer_t buffer) {
+    auto * ctx = ggml_backend_cuda_buffer_get_vmm_weight_context(buffer);
+    return ctx && ggml_cuda_vmm_buffer_prepare_sleep(ctx->vmm);
+}
+
+bool ggml_backend_cuda_buffer_vmm_commit_sleep(ggml_backend_buffer_t buffer) {
+    auto * ctx = ggml_backend_cuda_buffer_get_vmm_weight_context(buffer);
+    return ctx && ggml_cuda_vmm_buffer_commit_sleep(ctx->vmm);
+}
+
+bool ggml_backend_cuda_buffer_vmm_rollback_sleep(ggml_backend_buffer_t buffer) {
+    auto * ctx = ggml_backend_cuda_buffer_get_vmm_weight_context(buffer);
+    return ctx && ggml_cuda_vmm_buffer_rollback_sleep(ctx->vmm);
+}
+
+bool ggml_backend_cuda_buffer_vmm_wake(ggml_backend_buffer_t buffer) {
+    auto * ctx = ggml_backend_cuda_buffer_get_vmm_weight_context(buffer);
+    return ctx && ggml_cuda_vmm_buffer_wake(ctx->vmm);
 }
 
 static void * ggml_backend_cuda_buffer_get_base(ggml_backend_buffer_t buffer) {
@@ -1268,6 +1314,7 @@ static const ggml_backend_buffer_i ggml_backend_cuda_buffer_interface = {
 struct ggml_backend_cuda_buffer_type_context {
     int device;
     std::string name;
+    bool use_vmm = false;
 };
 
 static const char * ggml_backend_cuda_buffer_type_get_name(ggml_backend_buffer_type_t buft) {
@@ -1280,21 +1327,47 @@ static bool ggml_backend_buft_is_cuda(ggml_backend_buffer_type_t buft) {
     return buft->iface.get_name == ggml_backend_cuda_buffer_type_get_name;
 }
 
+static bool ggml_backend_cuda_buffer_type_matches(ggml_backend_buffer_type_t buft, int device) {
+    if (!ggml_backend_buft_is_cuda(buft)) {
+        return false;
+    }
+
+    ggml_backend_cuda_buffer_type_context * ctx =
+        (ggml_backend_cuda_buffer_type_context *) buft->context;
+
+    return ctx->device == device;
+}
+
 static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
     ggml_backend_cuda_buffer_type_context * buft_ctx = (ggml_backend_cuda_buffer_type_context *)buft->context;
 
     ggml_cuda_set_device(buft_ctx->device);
 
-    void * dev_ptr;
-    cudaError_t err = ggml_cuda_device_malloc(&dev_ptr, size, buft_ctx->device);
-    if (err != cudaSuccess) {
-        // clear the error
-        (void)cudaGetLastError();
-        GGML_LOG_ERROR("%s: allocating %.2f MiB on device %d: cudaMalloc failed: %s\n", __func__, size / 1024.0 / 1024.0, buft_ctx->device, cudaGetErrorString(err));
-        return nullptr;
+    void * dev_ptr = nullptr;
+    ggml_cuda_vmm_buffer * vmm = nullptr;
+
+    if (buft_ctx->use_vmm && size > 0) {
+        const int physical_device = ggml_cuda_get_physical_device(buft_ctx->device);
+        vmm = ggml_cuda_vmm_buffer_create(physical_device, size);
+        if (vmm == nullptr) {
+            GGML_LOG_ERROR("%s: allocating %.2f MiB on device %d with CUDA VMM failed\n",
+                    __func__, size / 1024.0 / 1024.0, buft_ctx->device);
+            return nullptr;
+        }
+        dev_ptr = ggml_cuda_vmm_buffer_get_ptr(vmm);
+    } else {
+        cudaError_t err = ggml_cuda_device_malloc(&dev_ptr, size, buft_ctx->device);
+        if (err != cudaSuccess) {
+            // clear the error
+            (void)cudaGetLastError();
+            GGML_LOG_ERROR("%s: allocating %.2f MiB on device %d: cudaMalloc failed: %s\n",
+                    __func__, size / 1024.0 / 1024.0, buft_ctx->device, cudaGetErrorString(err));
+            return nullptr;
+        }
     }
 
-    ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(buft_ctx->device, dev_ptr);
+    ggml_backend_cuda_buffer_context * ctx =
+        new ggml_backend_cuda_buffer_context(buft_ctx->device, dev_ptr, vmm);
 
     return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
 }
@@ -1359,6 +1432,33 @@ ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device) {
     }
 
     return &ggml_backend_cuda_buffer_types[device];
+}
+
+ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type_vmm(int device) {
+    static std::mutex mutex;
+    std::lock_guard<std::mutex> lock(mutex);
+
+    if (device < 0 || device >= ggml_backend_cuda_get_device_count()) {
+        return nullptr;
+    }
+
+    static ggml_backend_buffer_type ggml_backend_cuda_buffer_types_vmm[GGML_CUDA_MAX_DEVICES];
+    static bool initialized = false;
+
+    if (!initialized) {
+        for (int i = 0; i < ggml_backend_cuda_get_device_count(); i++) {
+            ggml_backend_cuda_buffer_types_vmm[i] = {
+                /* .iface    = */ ggml_backend_cuda_buffer_type_interface,
+                /* .device   = */ ggml_backend_reg_dev_get(ggml_backend_cuda_reg(), i),
+                /* .context  = */ new ggml_backend_cuda_buffer_type_context{
+                    i, GGML_CUDA_NAME + std::to_string(i) + "_VMM", true
+                },
+            };
+        }
+        initialized = true;
+    }
+
+    return &ggml_backend_cuda_buffer_types_vmm[device];
 }
 
 // Communication context for multi-GPU AllReduce during tensor parallelism.
@@ -2973,7 +3073,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
 
-    GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
+    GGML_ASSERT(ggml_backend_cuda_buffer_type_matches(buf->buft, cuda_ctx->device) && "unsupported buffer type");
 
     CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
 }
@@ -2982,7 +3082,7 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
 
-    GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
+    GGML_ASSERT(ggml_backend_cuda_buffer_type_matches(buf->buft, cuda_ctx->device) && "unsupported buffer type");
 
     CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
 }
@@ -2992,7 +3092,7 @@ static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
 
-    GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
+    GGML_ASSERT(ggml_backend_cuda_buffer_type_matches(buf->buft, cuda_ctx->device) && "unsupported buffer type");
 
     CUDA_CHECK(cudaMemcpy2DAsync(
         (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cuda_ctx->stream()));
@@ -3003,7 +3103,7 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const 
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
 
-    GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
+    GGML_ASSERT(ggml_backend_cuda_buffer_type_matches(buf->buft, cuda_ctx->device) && "unsupported buffer type");
 
     CUDA_CHECK(cudaMemcpy2DAsync(
         data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
@@ -3446,12 +3546,12 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 // On integrated GPUs (APUs, e.g. RDNA3.5) the scheduler may place a
                 // node's output on the host-visible buffer, which the compute path
                 // handles. Allow that here, mirroring the src-tensor check below.
-                assert(node->buffer->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) ||
+                assert(ggml_backend_cuda_buffer_type_matches(node->buffer->buft, cuda_ctx->device) ||
                        (integrated && ggml_backend_buft_is_cuda_host(node->buffer->buft)));
                 for (int j = 0; j < GGML_MAX_SRC; j++) {
                     if (node->src[j] != nullptr) {
                         assert(node->src[j]->buffer);
-                        assert(node->src[j]->buffer->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) ||
+                        assert(ggml_backend_cuda_buffer_type_matches(node->src[j]->buffer->buft, cuda_ctx->device) ||
                                (integrated && ggml_backend_buft_is_cuda_host(node->src[j]->buffer->buft)));
                     }
                 }
