@@ -2792,7 +2792,7 @@ bool llama_model::rollback_sleep() {
 #endif
 }
 
-bool llama_model::wake() {
+bool llama_model::wake(size_t additional_context_compute_bytes) {
 #ifdef GGML_USE_CUDA
     std::vector<ggml_backend_buffer_t> buffers;
     if (!llama_model_collect_vmm_weight_buffers(pimpl.get(), buffers)) {
@@ -2822,19 +2822,20 @@ bool llama_model::wake() {
         }
     }
 
-    if (restore_bytes > 0) {
+    if (restore_bytes > 0 || additional_context_compute_bytes > 0) {
         const int physical_device =
             ggml_backend_cuda_buffer_vmm_get_physical_device(buffers.front());
         if (!ggml_backend_cuda_buffer_vmm_can_restore(
                 physical_device,
                 restore_bytes,
-                total_model_bytes)) {
+                total_model_bytes,
+                additional_context_compute_bytes)) {
             LLAMA_LOG_WARN(
-                "%s: refusing VMM wake; %.1f MiB must be restored with "
-                "%.1f MiB total model VMM weights and configured VRAM headroom\n",
+                "%s: refusing VMM wake; %.1f MiB of weights and %.1f MiB of "
+                "context/compute memory must fit with configured VRAM headroom\n",
                 __func__,
                 (double) restore_bytes / (1024.0 * 1024.0),
-                (double) total_model_bytes / (1024.0 * 1024.0));
+                (double) additional_context_compute_bytes / (1024.0 * 1024.0));
             return false;
         }
     }
@@ -4462,7 +4463,13 @@ bool llama_model_rollback_sleep(struct llama_model * model) {
 }
 
 bool llama_model_wake(struct llama_model * model) {
-    return model && model->wake();
+    return llama_model_wake_with_context_memory(model, 0);
+}
+
+bool llama_model_wake_with_context_memory(
+        struct llama_model * model,
+        size_t additional_context_compute_bytes) {
+    return model && model->wake(additional_context_compute_bytes);
 }
 
 //
