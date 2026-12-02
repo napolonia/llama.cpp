@@ -1104,6 +1104,8 @@ public:
     }
 
 private:
+    friend struct server_routes;
+
     // note: accessing these fields outside of this class is not thread-safe
     // use server_context methods instead
 
@@ -1230,6 +1232,7 @@ private:
 
         // KV cache and context-bound batch state are discarded, not preserved.
         batch.clear();
+        batch.view = common_batch();
         prompt_cache.reset();
 
         if (!llama_init->free_context()) {
