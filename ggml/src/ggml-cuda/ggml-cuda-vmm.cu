@@ -39,7 +39,7 @@ bool ggml_cuda_vmm_is_supported(int physical_device) {
     int supported = 0;
     if (cuDeviceGetAttribute(
             &supported,
-            CU_DEVICE_ATTRIBUTE_VIRTUAL_ADDRESS_MANAGEMENT_SUPPORTED,
+            CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED,
             device) != CUDA_SUCCESS) {
         return false;
     }
