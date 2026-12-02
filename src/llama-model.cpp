@@ -2686,7 +2686,9 @@ bool llama_model::prepare_sleep() {
 
     for (ggml_backend_buffer_t buffer : buffers) {
         if (!ggml_backend_cuda_buffer_vmm_prepare_sleep(buffer)) {
-            rollback_sleep();
+            if (!rollback_sleep()) {
+                LLAMA_LOG_ERROR("%s: failed to roll back all model weight buffers after prepare-sleep failure\n", __func__);
+            }
             return false;
         }
     }
@@ -2707,7 +2709,9 @@ bool llama_model::commit_sleep() {
 
     for (ggml_backend_buffer_t buffer : buffers) {
         if (!ggml_backend_cuda_buffer_vmm_commit_sleep(buffer)) {
-            rollback_sleep();
+            if (!rollback_sleep()) {
+                LLAMA_LOG_ERROR("%s: failed to restore all model weight buffers after commit-sleep failure\n", __func__);
+            }
             return false;
         }
     }
@@ -2748,10 +2752,49 @@ bool llama_model::wake() {
         return false;
     }
 
+    std::vector<ggml_backend_buffer_t> awakened;
+    awakened.reserve(buffers.size());
+
     for (ggml_backend_buffer_t buffer : buffers) {
         if (!ggml_backend_cuda_buffer_vmm_wake(buffer)) {
+            // Keep the model consistently asleep if a later buffer cannot wake.
+            // Re-sleep every buffer already restored in this attempt.
+            bool prepared = true;
+            for (ggml_backend_buffer_t restored : awakened) {
+                if (!ggml_backend_cuda_buffer_vmm_prepare_sleep(restored)) {
+                    prepared = false;
+                    break;
+                }
+            }
+
+            if (prepared) {
+                for (ggml_backend_buffer_t restored : awakened) {
+                    if (!ggml_backend_cuda_buffer_vmm_commit_sleep(restored)) {
+                        if (!ggml_backend_cuda_buffer_vmm_rollback_sleep(restored)) {
+                            LLAMA_LOG_ERROR("%s: failed to roll back a partially re-slept model weight buffer\n", __func__);
+                        }
+                        prepared = false;
+                        break;
+                    }
+                }
+            }
+
+            if (!prepared) {
+                bool rollback_ok = true;
+                for (ggml_backend_buffer_t restored : awakened) {
+                    if (!ggml_backend_cuda_buffer_vmm_rollback_sleep(restored)) {
+                        rollback_ok = false;
+                    }
+                }
+                if (!rollback_ok) {
+                    LLAMA_LOG_ERROR("%s: model weight buffers may be left in a mixed state after wake failure\n", __func__);
+                }
+            }
+
             return false;
         }
+
+        awakened.push_back(buffer);
     }
 
     return true;
