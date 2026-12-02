@@ -1151,7 +1151,8 @@ bool ggml_backend_cuda_buffer_vmm_can_backup(size_t required_bytes) {
 bool ggml_backend_cuda_buffer_vmm_can_restore(
         int physical_device,
         size_t restore_bytes,
-        size_t total_model_bytes) {
+        size_t total_model_bytes,
+        size_t additional_context_compute_bytes) {
     size_t max_vram_bytes = 0;
     size_t reserve_bytes = 0;
 
@@ -1166,6 +1167,7 @@ bool ggml_backend_cuda_buffer_vmm_can_restore(
         physical_device,
         restore_bytes,
         total_model_bytes,
+        additional_context_compute_bytes,
         max_vram_bytes,
         reserve_bytes);
 }
