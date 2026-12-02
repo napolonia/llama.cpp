@@ -83,7 +83,9 @@ static bool ggml_cuda_vmm_map(ggml_cuda_vmm_buffer * buffer) {
     buffer->handle_valid = true;
 
     if (cuMemMap(buffer->address, buffer->mapped_size, 0, buffer->handle, 0) != CUDA_SUCCESS) {
-        ggml_cuda_vmm_release_handle(buffer);
+        if (!ggml_cuda_vmm_release_handle(buffer)) {
+            buffer->failed = true;
+        }
         return false;
     }
     buffer->mapped = true;
@@ -95,11 +97,13 @@ static bool ggml_cuda_vmm_map(ggml_cuda_vmm_buffer * buffer) {
     if (cuMemSetAccess(buffer->address, buffer->mapped_size, &access, 1) != CUDA_SUCCESS) {
         if (cuMemUnmap(buffer->address, buffer->mapped_size) == CUDA_SUCCESS) {
             buffer->mapped = false;
+            if (!ggml_cuda_vmm_release_handle(buffer)) {
+                buffer->failed = true;
+            }
         } else {
+            // Keep the handle and VA bookkeeping intact so destruction can retry the unmap.
             buffer->failed = true;
         }
-
-        ggml_cuda_vmm_release_handle(buffer);
         return false;
     }
 
@@ -125,11 +129,13 @@ static bool ggml_cuda_vmm_restore(ggml_cuda_vmm_buffer * buffer) {
     if (sync_result != cudaSuccess) {
         if (cuMemUnmap(buffer->address, buffer->mapped_size) == CUDA_SUCCESS) {
             buffer->mapped = false;
+            if (!ggml_cuda_vmm_release_handle(buffer)) {
+                buffer->failed = true;
+            }
         } else {
+            // Retain the handle while the mapping is still present.
             buffer->failed = true;
         }
-
-        ggml_cuda_vmm_release_handle(buffer);
         return false;
     }
 
@@ -186,15 +192,7 @@ ggml_cuda_vmm_buffer * ggml_cuda_vmm_buffer_create(int physical_device, size_t s
     }
 
     if (!ggml_cuda_vmm_map(buffer) || !ggml_cuda_vmm_release_handle(buffer)) {
-        if (buffer->mapped && cuMemUnmap(buffer->address, mapped_size) == CUDA_SUCCESS) {
-            buffer->mapped = false;
-        }
-
-        if (!buffer->mapped) {
-            cuMemAddressFree(buffer->address, mapped_size);
-        }
-
-        delete buffer;
+        ggml_cuda_vmm_buffer_destroy(buffer);
         return nullptr;
     }
 
@@ -283,7 +281,7 @@ bool ggml_cuda_vmm_buffer_wake(ggml_cuda_vmm_buffer * buffer) {
     }
 
     if (!buffer->sleeping) {
-        return buffer->mapped;
+        return buffer->mapped && !buffer->prepared;
     }
 
     if (!buffer->backup || buffer->mapped ||
@@ -294,29 +292,100 @@ bool ggml_cuda_vmm_buffer_wake(ggml_cuda_vmm_buffer * buffer) {
     return ggml_cuda_vmm_restore(buffer);
 }
 
-void ggml_cuda_vmm_buffer_destroy(ggml_cuda_vmm_buffer * buffer) {
-    if (!buffer) {
+static bool ggml_cuda_vmm_push_cleanup_context(int physical_device, CUdevice * device, bool * pushed) {
+    *pushed = false;
+
+    if (ggml_cuda_vmm_set_device(physical_device)) {
+        return cuDeviceGet(device, physical_device) == CUDA_SUCCESS;
+    }
+
+    // Runtime device selection can fail during teardown. Try to activate the
+    // device's primary context directly so Driver API resources can still be released.
+    if (cuInit(0) != CUDA_SUCCESS ||
+        cuDeviceGet(device, physical_device) != CUDA_SUCCESS) {
+        return false;
+    }
+
+    CUcontext context;
+    if (cuDevicePrimaryCtxRetain(&context, *device) != CUDA_SUCCESS) {
+        return false;
+    }
+
+    if (cuCtxPushCurrent(context) != CUDA_SUCCESS) {
+        cuDevicePrimaryCtxRelease(*device);
+        return false;
+    }
+
+    *pushed = true;
+    return true;
+}
+
+static void ggml_cuda_vmm_pop_cleanup_context(CUdevice device, bool pushed) {
+    if (!pushed) {
         return;
     }
 
-    if (ggml_cuda_vmm_set_device(buffer->physical_device)) {
-        if (buffer->mapped &&
-            cuMemUnmap(buffer->address, buffer->mapped_size) == CUDA_SUCCESS) {
+    CUcontext context;
+    if (cuCtxPopCurrent(&context) != CUDA_SUCCESS) {
+        GGML_LOG_ERROR("%s: failed to pop CUDA cleanup context\n", __func__);
+    }
+
+    if (cuDevicePrimaryCtxRelease(device) != CUDA_SUCCESS) {
+        GGML_LOG_ERROR("%s: failed to release CUDA primary context\n", __func__);
+    }
+}
+
+bool ggml_cuda_vmm_buffer_destroy(ggml_cuda_vmm_buffer * buffer) {
+    if (!buffer) {
+        return true;
+    }
+
+    CUdevice device;
+    bool pushed = false;
+    bool success = ggml_cuda_vmm_push_cleanup_context(buffer->physical_device, &device, &pushed);
+
+    if (success && buffer->mapped) {
+        const CUresult result = cuMemUnmap(buffer->address, buffer->mapped_size);
+        if (result == CUDA_SUCCESS) {
             buffer->mapped = false;
-        }
-
-        ggml_cuda_vmm_release_handle(buffer);
-
-        // Do not free the VA if it is still mapped; leaking it is safer than
-        // freeing an address range that still has a physical allocation attached.
-        if (!buffer->mapped && buffer->address != 0) {
-            cuMemAddressFree(buffer->address, buffer->mapped_size);
-            buffer->address = 0;
+        } else {
+            GGML_LOG_ERROR("%s: cuMemUnmap failed during VMM buffer destruction (error %d)\n",
+                    __func__, (int) result);
+            success = false;
         }
     }
 
+    // Do not release a handle or free its VA while a mapping may still exist.
+    if (success && !buffer->mapped && buffer->handle_valid) {
+        if (!ggml_cuda_vmm_release_handle(buffer)) {
+            GGML_LOG_ERROR("%s: cuMemRelease failed during VMM buffer destruction\n", __func__);
+            success = false;
+        }
+    }
+
+    if (success && !buffer->mapped && !buffer->handle_valid && buffer->address != 0) {
+        const CUresult result = cuMemAddressFree(buffer->address, buffer->mapped_size);
+        if (result == CUDA_SUCCESS) {
+            buffer->address = 0;
+        } else {
+            GGML_LOG_ERROR("%s: cuMemAddressFree failed during VMM buffer destruction (error %d)\n",
+                    __func__, (int) result);
+            success = false;
+        }
+    }
+
+    ggml_cuda_vmm_pop_cleanup_context(device, pushed);
     std::free(buffer->backup);
+    buffer->backup = nullptr;
+
+    if (!success || buffer->mapped || buffer->handle_valid || buffer->address != 0) {
+        // Keep the bookkeeping object alive rather than discard the only record
+        // of a CUDA resource that could not be released safely.
+        return false;
+    }
+
     delete buffer;
+    return true;
 }
 
 void * ggml_cuda_vmm_buffer_get_ptr(ggml_cuda_vmm_buffer * buffer) {
@@ -353,8 +422,9 @@ bool ggml_cuda_vmm_buffer_wake(ggml_cuda_vmm_buffer *) {
     return false;
 }
 
-void ggml_cuda_vmm_buffer_destroy(ggml_cuda_vmm_buffer * buffer) {
+bool ggml_cuda_vmm_buffer_destroy(ggml_cuda_vmm_buffer * buffer) {
     delete buffer;
+    return true;
 }
 
 void * ggml_cuda_vmm_buffer_get_ptr(ggml_cuda_vmm_buffer *) {
