@@ -124,10 +124,10 @@ void server_queue::run_when_idle(std::function<void()> operation) {
     {
         std::unique_lock<std::mutex> lock(mutex_tasks);
         condition_tasks.wait(lock, [&]{
-            return !lifecycle_transition || !running;
+            return (started && !lifecycle_transition) || terminated;
         });
-        if (!running) {
-            throw std::runtime_error("server queue is not running");
+        if (terminated) {
+            throw std::runtime_error("server queue is stopping");
         }
 
         lifecycle_transition = true;
@@ -158,18 +158,18 @@ void server_queue::wait_until_no_sleep() {
         }
         QUE_DBG("%s", "waiting until no sleep\n");
         condition_tasks.wait(lock, [&]{
-            return !sleeping || !running;
+            return !sleeping || terminated;
         });
     }
-    if (!running) {
+    if (terminated) {
         throw std::runtime_error("server queue is stopping");
     }
 
     // Also protect the model/context from custom lifecycle transitions.
     condition_tasks.wait(lock, [&]{
-        return (!lifecycle_transition && !lifecycle_asleep) || !running;
+        return (!lifecycle_transition && !lifecycle_asleep) || terminated;
     });
-    if (!running) {
+    if (terminated) {
         throw std::runtime_error("server queue is stopping");
     }
     n_inflight++;
@@ -225,6 +225,7 @@ void server_queue::terminate() {
     {
         std::unique_lock<std::mutex> lock(mutex_tasks);
         running = false;
+        terminated = true;
 
         if (pending_lifecycle_promise) {
             completion = std::move(pending_lifecycle_promise);
@@ -382,8 +383,13 @@ void server_queue::yield_to_queue(std::function<void()> && work) {
 }
 
 void server_queue::start_loop(int64_t idle_sleep_ms) {
-    running = true;
-    time_last_task = ggml_time_ms();
+    {
+        std::unique_lock<std::mutex> lock(mutex_tasks);
+        running = true;
+        started = true;
+        time_last_task = ggml_time_ms();
+        condition_tasks.notify_all();
+    }
 
     // spawn the worker thread used by yield_to_queue()
     GGML_ASSERT(!worker.thread.joinable() && "start_loop() is already running");
