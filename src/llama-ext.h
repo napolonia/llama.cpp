@@ -137,7 +137,8 @@ LLAMA_API bool llama_model_wake(struct llama_model * model);
 LLAMA_API bool llama_model_wake_with_context_memory(
         struct llama_model * model,
         size_t additional_context_compute_vram_bytes,
-        size_t additional_context_compute_host_bytes);
+        size_t additional_context_compute_host_bytes,
+        bool * retryable = nullptr);
 
 // span id of an entry, 0 (default) = no span
 // a span is one run of entries in one sequence, a batch with spans must fit in one ubatch
