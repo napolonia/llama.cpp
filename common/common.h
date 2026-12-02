@@ -1040,6 +1040,7 @@ struct common_init_result {
     bool commit_model_sleep();
     bool rollback_model_sleep();
     bool wake_model();
+    bool wake_and_recreate_context();
 
 private:
     struct impl;
