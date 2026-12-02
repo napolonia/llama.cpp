@@ -1186,6 +1186,10 @@ private:
 
         mtmd_free(mctx);
         mctx = nullptr;
+
+        model_asleep = false;
+        model_lifecycle_failed = false;
+        queue_tasks.set_lifecycle_asleep(false);
     }
 
     bool can_retain_model_for_sleep() const {
