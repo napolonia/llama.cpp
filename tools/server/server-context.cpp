@@ -5862,6 +5862,34 @@ void server_routes::init_routes() {
         return res;
     };
 
+    this->post_model_sleep = [this](const server_http_req &) {
+        auto res = create_response(true);
+        if (!ctx_server.sleep_model()) {
+            res->error({
+                {"code", 409},
+                {"message", "model sleep is unavailable or failed; unload the worker before retrying"},
+            });
+            return res;
+        }
+
+        res->ok({{"status", "sleeping"}});
+        return res;
+    };
+
+    this->post_model_wake = [this](const server_http_req &) {
+        auto res = create_response(true);
+        if (!ctx_server.wake_model()) {
+            res->error({
+                {"code", 503},
+                {"message", "model wake failed; inference is blocked until the worker is unloaded"},
+            });
+            return res;
+        }
+
+        res->ok({{"status", "awake"}});
+        return res;
+    };
+
     this->get_metrics = [this](const server_http_req & req) {
         auto res = create_response();
         if (!params.endpoint_metrics) {
