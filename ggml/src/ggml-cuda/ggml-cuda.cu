@@ -1442,6 +1442,11 @@ ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type_vmm(int device) {
         return nullptr;
     }
 
+    const int physical_device = ggml_cuda_get_physical_device(device);
+    if (!ggml_cuda_vmm_is_supported(physical_device)) {
+        return nullptr;
+    }
+
     static ggml_backend_buffer_type ggml_backend_cuda_buffer_types_vmm[GGML_CUDA_MAX_DEVICES];
     static bool initialized = false;
 
