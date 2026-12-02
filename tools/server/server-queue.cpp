@@ -155,14 +155,20 @@ void server_queue::wait_until_no_sleep() {
         }
         QUE_DBG("%s", "waiting until no sleep\n");
         condition_tasks.wait(lock, [&]{
-            return !sleeping;
+            return !sleeping || !running;
         });
+    }
+    if (!running) {
+        throw std::runtime_error("server queue is stopping");
     }
 
     // Also protect the model/context from custom lifecycle transitions.
     condition_tasks.wait(lock, [&]{
-        return !lifecycle_transition && !lifecycle_asleep;
+        return (!lifecycle_transition && !lifecycle_asleep) || !running;
     });
+    if (!running) {
+        throw std::runtime_error("server queue is stopping");
+    }
     n_inflight++;
 }
 
