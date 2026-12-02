@@ -209,6 +209,7 @@ void server_queue::process_lifecycle_op() {
     {
         std::unique_lock<std::mutex> lock(mutex_tasks);
         lifecycle_transition = false;
+        time_last_task = ggml_time_ms();
         condition_tasks.notify_all();
     }
 
