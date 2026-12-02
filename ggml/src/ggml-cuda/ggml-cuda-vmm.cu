@@ -6,6 +6,7 @@
 #include <fstream>
 #include <limits>
 #include <new>
+#include <mutex>
 #include <string>
 
 #if defined(_WIN32)
@@ -26,6 +27,8 @@ struct ggml_cuda_vmm_buffer {
     bool sleeping = false;
     bool prepared = false;
     bool failed = false;
+    bool orphaned = false;
+    ggml_cuda_vmm_buffer * orphan_next = nullptr;
 
 #if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     CUdeviceptr address = 0;
@@ -35,6 +38,53 @@ struct ggml_cuda_vmm_buffer {
 };
 
 #if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+
+static std::mutex ggml_cuda_vmm_orphan_mutex;
+static ggml_cuda_vmm_buffer * ggml_cuda_vmm_orphan_head = nullptr;
+
+static bool ggml_cuda_vmm_buffer_destroy_impl(ggml_cuda_vmm_buffer * buffer);
+static bool ggml_cuda_vmm_retry_orphaned_buffers();
+
+static void ggml_cuda_vmm_remove_orphan_locked(ggml_cuda_vmm_buffer * buffer) {
+    ggml_cuda_vmm_buffer ** current = &ggml_cuda_vmm_orphan_head;
+    while (*current != nullptr) {
+        if (*current == buffer) {
+            *current = buffer->orphan_next;
+            buffer->orphan_next = nullptr;
+            buffer->orphaned = false;
+            return;
+        }
+        current = &(*current)->orphan_next;
+    }
+}
+
+static void ggml_cuda_vmm_add_orphan_locked(ggml_cuda_vmm_buffer * buffer) {
+    if (!buffer->orphaned) {
+        buffer->orphan_next = ggml_cuda_vmm_orphan_head;
+        ggml_cuda_vmm_orphan_head = buffer;
+        buffer->orphaned = true;
+    }
+}
+
+static bool ggml_cuda_vmm_retry_orphaned_buffers() {
+    std::lock_guard<std::mutex> lock(ggml_cuda_vmm_orphan_mutex);
+    bool success = true;
+    ggml_cuda_vmm_buffer ** current = &ggml_cuda_vmm_orphan_head;
+
+    while (*current != nullptr) {
+        ggml_cuda_vmm_buffer * buffer = *current;
+        ggml_cuda_vmm_buffer * next = buffer->orphan_next;
+
+        if (ggml_cuda_vmm_buffer_destroy_impl(buffer)) {
+            *current = next;
+        } else {
+            success = false;
+            current = &buffer->orphan_next;
+        }
+    }
+
+    return success;
+}
 
 bool ggml_cuda_vmm_can_backup(
         size_t required_bytes,
@@ -54,7 +104,7 @@ bool ggml_cuda_vmm_can_backup(
 
     std::string key;
     std::string unit;
-    uint64_t available_kb = 0;
+    std::uint64_t available_kb = 0;
     bool found = false;
 
     while (meminfo >> key >> available_kb >> unit) {
@@ -213,6 +263,13 @@ static bool ggml_cuda_vmm_restore(ggml_cuda_vmm_buffer * buffer) {
 }
 
 ggml_cuda_vmm_buffer * ggml_cuda_vmm_buffer_create(int physical_device, size_t size) {
+    if (!ggml_cuda_vmm_retry_orphaned_buffers()) {
+        GGML_LOG_ERROR(
+            "%s: refusing new VMM allocation while previous resource cleanup is incomplete\n",
+            __func__);
+        return nullptr;
+    }
+
     if (size == 0 || !ggml_cuda_vmm_set_device(physical_device) || cuInit(0) != CUDA_SUCCESS) {
         return nullptr;
     }
@@ -398,7 +455,7 @@ static void ggml_cuda_vmm_pop_cleanup_context(CUdevice device, bool pushed) {
     }
 }
 
-bool ggml_cuda_vmm_buffer_destroy(ggml_cuda_vmm_buffer * buffer) {
+static bool ggml_cuda_vmm_buffer_destroy_impl(ggml_cuda_vmm_buffer * buffer) {
     if (!buffer) {
         return true;
     }
@@ -453,6 +510,23 @@ bool ggml_cuda_vmm_buffer_destroy(ggml_cuda_vmm_buffer * buffer) {
 
     delete buffer;
     return true;
+}
+
+bool ggml_cuda_vmm_buffer_destroy(ggml_cuda_vmm_buffer * buffer) {
+    if (!buffer) {
+        return true;
+    }
+
+    std::lock_guard<std::mutex> lock(ggml_cuda_vmm_orphan_mutex);
+    ggml_cuda_vmm_remove_orphan_locked(buffer);
+
+    if (ggml_cuda_vmm_buffer_destroy_impl(buffer)) {
+        return true;
+    }
+
+    // Keep the CUDA resource record reachable for a later cleanup retry.
+    ggml_cuda_vmm_add_orphan_locked(buffer);
+    return false;
 }
 
 void * ggml_cuda_vmm_buffer_get_ptr(ggml_cuda_vmm_buffer * buffer) {
