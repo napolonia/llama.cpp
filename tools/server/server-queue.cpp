@@ -133,6 +133,9 @@ void server_queue::run_when_idle(std::function<void()> operation) {
         lifecycle_transition = true;
         pending_lifecycle_op = std::move(operation);
         pending_lifecycle_promise = completion;
+        if (sleeping && !req_stop_sleeping) {
+            req_stop_sleeping = true;
+        }
         condition_tasks.notify_all();
     }
 
