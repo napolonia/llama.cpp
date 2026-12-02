@@ -1593,6 +1593,8 @@ bool common_init_result::wake_model() {
 }
 
 bool common_init_result::wake_and_recreate_context() {
+    // Retry once only when VMM state is proven valid or context creation
+    // failed without returning a partially constructed context.
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (!wake_model()) {
             if (attempt == 0 && pimpl->wake_retryable) {
