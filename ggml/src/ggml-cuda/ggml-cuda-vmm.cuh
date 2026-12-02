@@ -13,7 +13,7 @@ bool ggml_cuda_vmm_buffer_commit_sleep(ggml_cuda_vmm_buffer * buffer);
 bool ggml_cuda_vmm_buffer_rollback_sleep(ggml_cuda_vmm_buffer * buffer);
 
 bool ggml_cuda_vmm_buffer_wake(ggml_cuda_vmm_buffer * buffer);
-void ggml_cuda_vmm_buffer_destroy(ggml_cuda_vmm_buffer * buffer);
+bool ggml_cuda_vmm_buffer_destroy(ggml_cuda_vmm_buffer * buffer);
 
 void * ggml_cuda_vmm_buffer_get_ptr(ggml_cuda_vmm_buffer * buffer);
 bool ggml_cuda_vmm_buffer_is_sleeping(const ggml_cuda_vmm_buffer * buffer);
