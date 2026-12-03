@@ -2705,6 +2705,27 @@ bool llama_model::no_alloc() const {
     return params.no_alloc;
 }
 
+static bool llama_model_get_retained_host_bytes(
+        const llama_model * model,
+        size_t & host_bytes) {
+    if (!model) {
+        return false;
+    }
+
+    host_bytes = 0;
+    for (const auto & [buft, size] : model->memory_breakdown()) {
+        if (!ggml_backend_buft_is_host(buft)) {
+            continue;
+        }
+        if (size > std::numeric_limits<size_t>::max() - host_bytes) {
+            return false;
+        }
+        host_bytes += size;
+    }
+
+    return true;
+}
+
 bool llama_model::prepare_sleep() {
 #ifdef GGML_USE_CUDA
     std::vector<ggml_backend_buffer_t> buffers;
@@ -2726,7 +2747,14 @@ bool llama_model::prepare_sleep() {
         total_backup_bytes += buffer_size;
     }
 
-    if (!ggml_backend_cuda_buffer_vmm_can_backup(total_backup_bytes)) {
+    size_t retained_host_model_bytes = 0;
+    if (!llama_model_get_retained_host_bytes(this, retained_host_model_bytes)) {
+        LLAMA_LOG_ERROR("%s: failed to measure retained host model memory\n", __func__);
+        return false;
+    }
+
+    if (!ggml_backend_cuda_buffer_vmm_can_backup(
+            total_backup_bytes, retained_host_model_bytes)) {
         LLAMA_LOG_WARN(
             "%s: refusing VMM sleep; %.1f MiB of weight backups would exceed "
             "the configured RAM limit, available memory or reserved headroom\n",
@@ -2810,6 +2838,12 @@ bool llama_model::wake(
     size_t total_model_bytes = 0;
     size_t restore_bytes = 0;
     size_t reclaimable_host_bytes = 0;
+    size_t retained_host_model_bytes = 0;
+
+    if (!llama_model_get_retained_host_bytes(this, retained_host_model_bytes)) {
+        LLAMA_LOG_ERROR("%s: failed to measure retained host model memory during wake\n", __func__);
+        return false;
+    }
 
     for (ggml_backend_buffer_t buffer : buffers) {
         const size_t mapped_size =
@@ -2845,7 +2879,8 @@ bool llama_model::wake(
     // after its corresponding successful restore.
     if (additional_context_compute_host_bytes > 0 &&
         !ggml_backend_cuda_buffer_vmm_can_allocate_host(
-            additional_context_compute_host_bytes, reclaimable_host_bytes)) {
+            additional_context_compute_host_bytes, reclaimable_host_bytes,
+            retained_host_model_bytes)) {
         LLAMA_LOG_WARN(
             "%s: refusing VMM wake; %.1f MiB of host context/compute memory "
             "does not fit even after reclaiming %.1f MiB of pageable weight backups\n",
@@ -2932,7 +2967,8 @@ bool llama_model::wake(
     // weights awake; the caller may retry once, but must unload if it fails again.
     if (additional_context_compute_host_bytes > 0 &&
         !ggml_backend_cuda_buffer_vmm_can_allocate_host(
-            additional_context_compute_host_bytes, 0)) {
+            additional_context_compute_host_bytes, 0,
+            retained_host_model_bytes)) {
         LLAMA_LOG_WARN(
             "%s: refusing context recreation; %.1f MiB of host context/compute "
             "memory is not available with configured RAM headroom\n",

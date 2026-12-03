@@ -1140,26 +1140,30 @@ static bool ggml_backend_cuda_vmm_read_memory_limit(
     return true;
 }
 
-bool ggml_backend_cuda_buffer_vmm_can_backup(size_t required_bytes) {
-    size_t max_backup_bytes = 0;
+bool ggml_backend_cuda_buffer_vmm_can_backup(
+        size_t required_backup_bytes,
+        size_t retained_host_model_bytes) {
+    size_t max_ram_bytes = 0;
     size_t reserve_bytes = 0;
 
     if (!ggml_backend_cuda_vmm_read_memory_limit(
-                "VRAMD_MAX_RAM_MB", 4096, &max_backup_bytes)
+                "VRAMD_MAX_RAM_MB", 4096, &max_ram_bytes)
             || !ggml_backend_cuda_vmm_read_memory_limit(
                 "VRAMD_MEMORY_RESERVE_MB", 2048, &reserve_bytes)) {
         return false;
     }
 
     return ggml_cuda_vmm_can_backup(
-        required_bytes,
-        max_backup_bytes,
+        required_backup_bytes,
+        retained_host_model_bytes,
+        max_ram_bytes,
         reserve_bytes);
 }
 
 bool ggml_backend_cuda_buffer_vmm_can_allocate_host(
         size_t required_bytes,
-        size_t reclaimable_bytes) {
+        size_t reclaimable_bytes,
+        size_t retained_host_model_bytes) {
     size_t max_ram_bytes = 0;
     size_t reserve_bytes = 0;
     if (!ggml_backend_cuda_vmm_read_memory_limit(
@@ -1170,7 +1174,8 @@ bool ggml_backend_cuda_buffer_vmm_can_allocate_host(
     }
 
     return ggml_cuda_vmm_can_allocate_host(
-        required_bytes, reclaimable_bytes, max_ram_bytes, reserve_bytes);
+        required_bytes, reclaimable_bytes, retained_host_model_bytes,
+        max_ram_bytes, reserve_bytes);
 }
 
 bool ggml_backend_cuda_buffer_vmm_can_restore(

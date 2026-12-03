@@ -132,10 +132,13 @@ static bool ggml_cuda_vmm_get_available_host_memory(size_t * available_bytes) {
 }
 
 bool ggml_cuda_vmm_can_backup(
-        size_t required_bytes,
-        size_t max_backup_bytes,
+        size_t required_backup_bytes,
+        size_t retained_host_model_bytes,
+        size_t max_ram_bytes,
         size_t reserve_bytes) {
-    if (required_bytes == 0 || required_bytes > max_backup_bytes) {
+    if (required_backup_bytes == 0 ||
+        retained_host_model_bytes > max_ram_bytes ||
+        required_backup_bytes > max_ram_bytes - retained_host_model_bytes) {
         return false;
     }
 
@@ -144,24 +147,26 @@ bool ggml_cuda_vmm_can_backup(
         return false;
     }
 
-    return required_bytes <= available_bytes
-        && reserve_bytes <= available_bytes - required_bytes;
+    return required_backup_bytes <= available_bytes
+        && reserve_bytes <= available_bytes - required_backup_bytes;
 }
 
 bool ggml_cuda_vmm_can_allocate_host(
         size_t required_bytes,
         size_t reclaimable_bytes,
+        size_t retained_host_model_bytes,
         size_t max_ram_bytes,
         size_t reserve_bytes) {
-    if (required_bytes == 0) {
-        return true;
-    }
-
-    if (required_bytes > max_ram_bytes) {
+    if (retained_host_model_bytes > max_ram_bytes ||
+        required_bytes > max_ram_bytes - retained_host_model_bytes) {
         return false;
     }
 
     size_t available_bytes = 0;
+    if (required_bytes == 0) {
+        return true;
+    }
+
     if (!ggml_cuda_vmm_get_available_host_memory(&available_bytes)) {
         return false;
     }
@@ -644,11 +649,11 @@ size_t ggml_cuda_vmm_buffer_get_backup_size(const ggml_cuda_vmm_buffer * buffer)
 
 #else
 
-bool ggml_cuda_vmm_can_backup(size_t, size_t, size_t) {
+bool ggml_cuda_vmm_can_backup(size_t, size_t, size_t, size_t) {
     return false;
 }
 
-bool ggml_cuda_vmm_can_allocate_host(size_t, size_t, size_t, size_t) {
+bool ggml_cuda_vmm_can_allocate_host(size_t, size_t, size_t, size_t, size_t) {
     return false;
 }
 
