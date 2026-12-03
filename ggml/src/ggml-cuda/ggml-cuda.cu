@@ -1149,13 +1149,17 @@ bool ggml_backend_cuda_buffer_vmm_can_backup(size_t required_bytes) {
 }
 
 bool ggml_backend_cuda_buffer_vmm_can_allocate_host(size_t required_bytes) {
+    size_t max_ram_bytes = 0;
     size_t reserve_bytes = 0;
     if (!ggml_backend_cuda_vmm_read_memory_limit(
+                "VRAMD_MAX_RAM_MB", 4096, &max_ram_bytes)
+            || !ggml_backend_cuda_vmm_read_memory_limit(
                 "VRAMD_MEMORY_RESERVE_MB", 2048, &reserve_bytes)) {
         return false;
     }
 
-    return ggml_cuda_vmm_can_allocate_host(required_bytes, reserve_bytes);
+    return ggml_cuda_vmm_can_allocate_host(
+        required_bytes, max_ram_bytes, reserve_bytes);
 }
 
 bool ggml_backend_cuda_buffer_vmm_can_restore(
