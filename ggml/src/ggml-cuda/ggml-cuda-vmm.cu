@@ -43,15 +43,15 @@ struct ggml_cuda_vmm_buffer {
 #if defined(GGML_CUDA_VMM_TESTING)
 #include <atomic>
 
-static std::atomic<uint32_t> ggml_cuda_vmm_test_failure_mask{0};
+static std::atomic<std::uint32_t> ggml_cuda_vmm_test_failure_mask{0};
 
 static bool ggml_cuda_vmm_test_should_fail(enum ggml_cuda_vmm_test_operation operation) {
-    const uint32_t bit = 1u << static_cast<unsigned int>(operation);
+    const std::uint32_t bit = 1u << static_cast<unsigned int>(operation);
     return (ggml_cuda_vmm_test_failure_mask.fetch_and(~bit, std::memory_order_relaxed) & bit) != 0;
 }
 
 void ggml_cuda_vmm_test_fail_next(enum ggml_cuda_vmm_test_operation operation) {
-    const uint32_t bit = 1u << static_cast<unsigned int>(operation);
+    const std::uint32_t bit = 1u << static_cast<unsigned int>(operation);
     ggml_cuda_vmm_test_failure_mask.fetch_or(bit, std::memory_order_relaxed);
 }
 
