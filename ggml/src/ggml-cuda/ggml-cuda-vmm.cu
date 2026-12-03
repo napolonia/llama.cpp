@@ -39,6 +39,60 @@ struct ggml_cuda_vmm_buffer {
 
 #if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
+
+#if defined(GGML_CUDA_VMM_TESTING)
+#include <atomic>
+
+static std::atomic<int> ggml_cuda_vmm_test_failure{-1};
+
+static bool ggml_cuda_vmm_test_should_fail(enum ggml_cuda_vmm_test_operation operation) {
+    int expected = static_cast<int>(operation);
+    return ggml_cuda_vmm_test_failure.compare_exchange_strong(
+        expected, -1, std::memory_order_relaxed);
+}
+
+void ggml_cuda_vmm_test_fail_next(enum ggml_cuda_vmm_test_operation operation) {
+    ggml_cuda_vmm_test_failure.store(static_cast<int>(operation), std::memory_order_relaxed);
+}
+
+void ggml_cuda_vmm_test_reset() {
+    ggml_cuda_vmm_test_failure.store(-1, std::memory_order_relaxed);
+}
+
+static void * ggml_cuda_vmm_allocate_backup(size_t size) {
+    if (ggml_cuda_vmm_test_should_fail(GGML_CUDA_VMM_TEST_HOST_ALLOC)) {
+        return nullptr;
+    }
+    return std::malloc(size);
+}
+
+#define GGML_CUDA_VMM_TEST_CALL(operation, failure, call) \
+    (ggml_cuda_vmm_test_should_fail(operation) ? failure : (call))
+#define cuInit(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_INIT, CUDA_ERROR_UNKNOWN, ::cuInit(__VA_ARGS__))
+#define cuDeviceGet(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_DEVICE_GET, CUDA_ERROR_UNKNOWN, ::cuDeviceGet(__VA_ARGS__))
+#define cuDeviceGetAttribute(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_DEVICE_GET_ATTRIBUTE, CUDA_ERROR_UNKNOWN, ::cuDeviceGetAttribute(__VA_ARGS__))
+#define cuMemGetAllocationGranularity(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_MEM_GET_ALLOCATION_GRANULARITY, CUDA_ERROR_UNKNOWN, ::cuMemGetAllocationGranularity(__VA_ARGS__))
+#define cuMemAddressReserve(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_MEM_ADDRESS_RESERVE, CUDA_ERROR_UNKNOWN, ::cuMemAddressReserve(__VA_ARGS__))
+#define cuMemCreate(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_MEM_CREATE, CUDA_ERROR_UNKNOWN, ::cuMemCreate(__VA_ARGS__))
+#define cuMemMap(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_MEM_MAP, CUDA_ERROR_UNKNOWN, ::cuMemMap(__VA_ARGS__))
+#define cuMemSetAccess(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_MEM_SET_ACCESS, CUDA_ERROR_UNKNOWN, ::cuMemSetAccess(__VA_ARGS__))
+#define cuMemUnmap(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_MEM_UNMAP, CUDA_ERROR_UNKNOWN, ::cuMemUnmap(__VA_ARGS__))
+#define cuMemRelease(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_MEM_RELEASE, CUDA_ERROR_UNKNOWN, ::cuMemRelease(__VA_ARGS__))
+#define cuMemAddressFree(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_MEM_ADDRESS_FREE, CUDA_ERROR_UNKNOWN, ::cuMemAddressFree(__VA_ARGS__))
+#define cuDevicePrimaryCtxRetain(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_DEVICE_PRIMARY_CTX_RETAIN, CUDA_ERROR_UNKNOWN, ::cuDevicePrimaryCtxRetain(__VA_ARGS__))
+#define cuCtxPushCurrent(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_CTX_PUSH_CURRENT, CUDA_ERROR_UNKNOWN, ::cuCtxPushCurrent(__VA_ARGS__))
+#define cuCtxPopCurrent(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_CTX_POP_CURRENT, CUDA_ERROR_UNKNOWN, ::cuCtxPopCurrent(__VA_ARGS__))
+#define cuDevicePrimaryCtxRelease(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_DEVICE_PRIMARY_CTX_RELEASE, CUDA_ERROR_UNKNOWN, ::cuDevicePrimaryCtxRelease(__VA_ARGS__))
+#define cudaSetDevice(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CUDA_SET_DEVICE, cudaErrorUnknown, ::cudaSetDevice(__VA_ARGS__))
+#define cudaDeviceSynchronize(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CUDA_DEVICE_SYNCHRONIZE, cudaErrorUnknown, ::cudaDeviceSynchronize(__VA_ARGS__))
+#define cudaMemcpy(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CUDA_MEMCPY, cudaErrorUnknown, ::cudaMemcpy(__VA_ARGS__))
+#define cudaMemGetInfo(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CUDA_MEM_GET_INFO, cudaErrorUnknown, ::cudaMemGetInfo(__VA_ARGS__))
+#else
+static void * ggml_cuda_vmm_allocate_backup(size_t size) {
+    return std::malloc(size);
+}
+#endif
+
 static std::mutex ggml_cuda_vmm_orphan_mutex;
 static ggml_cuda_vmm_buffer * ggml_cuda_vmm_orphan_head = nullptr;
 
@@ -424,7 +478,7 @@ bool ggml_cuda_vmm_buffer_prepare_sleep(ggml_cuda_vmm_buffer * buffer) {
         return false;
     }
 
-    void * backup = std::malloc(buffer->logical_size);
+    void * backup = ggml_cuda_vmm_allocate_backup(buffer->logical_size);
     if (!backup) {
         return false;
     }
