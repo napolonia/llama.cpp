@@ -2972,9 +2972,11 @@ bool llama_model::wake(
             additional_context_compute_host_bytes, 0,
             retained_host_model_bytes)) {
         LLAMA_LOG_WARN(
-            "%s: refusing context recreation; %.1f MiB of host context/compute "
-            "memory is not available with configured RAM headroom\n",
+            "%s: refusing context recreation; %.1f MiB of retained host weights "
+            "plus %.1f MiB of context/compute memory exceed the RAM limit or "
+            "available headroom\n",
             __func__,
+            (double) retained_host_model_bytes / (1024.0 * 1024.0),
             (double) additional_context_compute_host_bytes / (1024.0 * 1024.0));
         if (retryable) {
             *retryable = true;
