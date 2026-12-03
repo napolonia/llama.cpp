@@ -701,6 +701,26 @@ size_t ggml_cuda_vmm_buffer_get_backup_size(const ggml_cuda_vmm_buffer * buffer)
     return buffer && buffer->sleeping && buffer->backup ? buffer->logical_size : 0;
 }
 
+#if defined(GGML_CUDA_VMM_TESTING)
+bool ggml_cuda_vmm_test_get_state(
+        const ggml_cuda_vmm_buffer * buffer,
+        struct ggml_cuda_vmm_test_state * state) {
+    if (!buffer || !state) {
+        return false;
+    }
+
+    state->mapped = buffer->mapped;
+    state->sleeping = buffer->sleeping;
+    state->prepared = buffer->prepared;
+    state->failed = buffer->failed;
+    state->orphaned = buffer->orphaned;
+    state->handle_valid = buffer->handle_valid;
+    state->has_backup = buffer->backup != nullptr;
+    state->backup_size = buffer->backup ? buffer->logical_size : 0;
+    return true;
+}
+#endif
+
 #else
 
 bool ggml_cuda_vmm_can_backup(size_t, size_t, size_t, size_t) {
