@@ -435,7 +435,11 @@ endif()
 # CUDA VMM lifecycle smoke test: exercises a small allocation without a model.
 if (GGML_CUDA AND TARGET ggml-cuda)
     llama_build_and_test(test-cuda-vmm.cpp LABEL behavior LINK ggml-cuda)
-    target_include_directories(test-cuda-vmm PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda)
+    target_include_directories(test-cuda-vmm PRIVATE
+        ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+    )
+    target_link_libraries(test-cuda-vmm PRIVATE CUDA::cudart)
     set_tests_properties(test-cuda-vmm PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
