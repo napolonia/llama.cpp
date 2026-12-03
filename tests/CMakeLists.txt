@@ -432,6 +432,11 @@ if (TARGET cpp-httplib)
 endif()
 
 
+# Model-level VMM transaction orchestration is tested with fake buffers,
+# independently of CUDA hardware and model loading.
+llama_build_and_test(test-model-vmm-transaction.cpp LABEL behavior)
+target_include_directories(test-model-vmm-transaction PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
 # CUDA VMM lifecycle smoke test: exercises a small allocation without a model.
 if (GGML_CUDA AND TARGET ggml-cuda)
     # The CUDA backend finds the toolkit in its own directory scope. Find it
