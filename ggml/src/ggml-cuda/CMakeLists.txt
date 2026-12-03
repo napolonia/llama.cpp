@@ -185,7 +185,7 @@ if (CUDAToolkit_FOUND)
     # must never receive the test-only fault-injection controls.
     if (LLAMA_BUILD_TESTS AND NOT GGML_CUDA_NO_VMM)
         add_executable(test-cuda-vmm-fault
-            ${PROJECT_SOURCE_DIR}/tests/test-cuda-vmm-fault.cpp
+            ${CMAKE_SOURCE_DIR}/tests/test-cuda-vmm-fault.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/ggml-cuda-vmm.cu
         )
         target_compile_definitions(test-cuda-vmm-fault PRIVATE GGML_CUDA_VMM_TESTING)
