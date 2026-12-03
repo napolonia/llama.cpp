@@ -240,7 +240,6 @@ int main() {
     // Pop/release failures are logged while retaining the primary-context
     // reference that may still be current; VMM resources must still be gone.
     const ggml_cuda_vmm_test_operation context_release_failures[] = {
-        GGML_CUDA_VMM_TEST_CU_CTX_POP_CURRENT,
         GGML_CUDA_VMM_TEST_CU_DEVICE_PRIMARY_CTX_RELEASE,
     };
     for (const auto operation : context_release_failures) {
@@ -341,6 +340,21 @@ int main() {
         std::fprintf(stderr, "FAIL: VA orphan cleanup was not retried before allocation\n");
         return 1;
     }
+
+    // Pop failure can leave the retained primary context current on this
+    // thread. Run it last so it cannot affect subsequent CUDA test cases.
+    buffer = ggml_cuda_vmm_buffer_create(0, size);
+    if (!buffer) {
+        std::fprintf(stderr, "FAIL: unable to create context-pop failure case\n");
+        return 1;
+    }
+    ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CUDA_SET_DEVICE);
+    ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CU_CTX_POP_CURRENT);
+    if (!ggml_cuda_vmm_buffer_destroy(buffer)) {
+        std::fprintf(stderr, "FAIL: VMM cleanup failed after context-pop error\n");
+        return 1;
+    }
+    buffer = nullptr;
 
     std::fprintf(stderr, "PASS: CUDA VMM injected failures preserve state and cleanup bookkeeping\n");
     return 0;
