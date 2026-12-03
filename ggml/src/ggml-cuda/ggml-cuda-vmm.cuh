@@ -31,6 +31,21 @@ enum ggml_cuda_vmm_test_operation {
 
 void ggml_cuda_vmm_test_fail_next(enum ggml_cuda_vmm_test_operation operation);
 void ggml_cuda_vmm_test_reset();
+
+struct ggml_cuda_vmm_test_state {
+    bool mapped;
+    bool sleeping;
+    bool prepared;
+    bool failed;
+    bool orphaned;
+    bool handle_valid;
+    bool has_backup;
+    size_t backup_size;
+};
+
+bool ggml_cuda_vmm_test_get_state(
+        const ggml_cuda_vmm_buffer * buffer,
+        struct ggml_cuda_vmm_test_state * state);
 #endif
 
 // physical_device is the physical CUDA ordinal, not llama.cpp's virtual device ID.
