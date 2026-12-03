@@ -1539,8 +1539,9 @@ static bool llama_model_collect_vmm_weight_buffers(
     return ggml_backend_buffer_is_host(buffer);
 }
 
+template <typename T>
 static bool llama_model_collect_vmm_weight_buffers(
-        const llama_model::impl * pimpl,
+        const T * pimpl,
         std::vector<ggml_backend_buffer_t> & result) {
     int physical_device = -1;
 
