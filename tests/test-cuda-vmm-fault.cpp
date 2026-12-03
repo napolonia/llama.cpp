@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 static bool check_state(
@@ -70,6 +71,14 @@ int main() {
     ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CU_DEVICE_GET_ATTRIBUTE);
     if (ggml_cuda_vmm_is_supported(0)) {
         std::fprintf(stderr, "FAIL: injected VMM capability-query failure was ignored\n");
+        return 1;
+    }
+    ggml_cuda_vmm_test_reset();
+
+    ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CUDA_MEM_GET_INFO);
+    if (ggml_cuda_vmm_can_restore(
+            0, 1, 1, 0, std::numeric_limits<size_t>::max(), 0)) {
+        std::fprintf(stderr, "FAIL: injected VRAM preflight failure was ignored\\n");
         return 1;
     }
     ggml_cuda_vmm_test_reset();
@@ -224,6 +233,48 @@ int main() {
     ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CUDA_SET_DEVICE);
     if (!ggml_cuda_vmm_buffer_destroy(buffer)) {
         std::fprintf(stderr, "FAIL: primary-context cleanup fallback failed\n");
+        return 1;
+    }
+    buffer = nullptr;
+
+    // Pop/release failures are logged while retaining the primary-context
+    // reference that may still be current; VMM resources must still be gone.
+    const ggml_cuda_vmm_test_operation context_release_failures[] = {
+        GGML_CUDA_VMM_TEST_CU_CTX_POP_CURRENT,
+        GGML_CUDA_VMM_TEST_CU_DEVICE_PRIMARY_CTX_RELEASE,
+    };
+    for (const auto operation : context_release_failures) {
+        buffer = ggml_cuda_vmm_buffer_create(0, size);
+        if (!buffer) {
+            std::fprintf(stderr, "FAIL: unable to create context-release failure case\\n");
+            return 1;
+        }
+        ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CUDA_SET_DEVICE);
+        ggml_cuda_vmm_test_fail_next(operation);
+        if (!ggml_cuda_vmm_buffer_destroy(buffer)) {
+            std::fprintf(stderr, "FAIL: VMM cleanup failed after context-release error\\n");
+            return 1;
+        }
+        buffer = nullptr;
+    }
+
+    // A failed primary-context retain leaves the buffer on the orphan list.
+    orphan = ggml_cuda_vmm_buffer_create(0, size);
+    if (!orphan) {
+        std::fprintf(stderr, "FAIL: unable to create context-retain orphan case\\n");
+        return 1;
+    }
+    ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CUDA_SET_DEVICE);
+    ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CU_DEVICE_PRIMARY_CTX_RETAIN);
+    if (ggml_cuda_vmm_buffer_destroy(orphan) ||
+        !ggml_cuda_vmm_test_get_state(orphan, &orphan_state) ||
+        !orphan_state.orphaned || !orphan_state.mapped) {
+        std::fprintf(stderr, "FAIL: context-retain failure lost cleanup bookkeeping\\n");
+        return 1;
+    }
+    buffer = ggml_cuda_vmm_buffer_create(0, size);
+    if (!buffer || !ggml_cuda_vmm_buffer_destroy(buffer)) {
+        std::fprintf(stderr, "FAIL: context-retain orphan cleanup retry failed\\n");
         return 1;
     }
     buffer = nullptr;
