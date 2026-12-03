@@ -11,6 +11,7 @@ bool ggml_cuda_vmm_can_backup(
         size_t reserve_bytes);
 bool ggml_cuda_vmm_can_allocate_host(
         size_t required_bytes,
+        size_t max_ram_bytes,
         size_t reserve_bytes);
 bool ggml_cuda_vmm_can_restore(
         int physical_device,
