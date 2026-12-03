@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <vector>
 
-__global__ static void vmm_transform(uint32_t * values, size_t count) {
+static __global__ void vmm_transform(uint32_t * values, size_t count) {
     const size_t index = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (index < count) {
         values[index] = values[index] * 3u + 7u;
