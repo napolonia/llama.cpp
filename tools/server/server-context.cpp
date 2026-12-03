@@ -1214,10 +1214,13 @@ private:
     }
 
     bool sleep_model_at_idle() {
+        SRV_INF("%s", "SLEEP 2.0 transition started\n");
         if (model_lifecycle_failed) {
+            SRV_ERR("%s", "SLEEP 2.0 rejected: model lifecycle is quarantined\n");
             return false;
         }
         if (model_asleep) {
+            SRV_INF("%s", "SLEEP 2.0 request ignored: model is already asleep\n");
             return true;
         }
 
@@ -1243,6 +1246,7 @@ private:
             }
         }
 
+        SRV_INF("%s", "SLEEP 2.0: releasing inference context and dependent server state\n");
         // Release all context-dependent slot state while ctx_tgt is still valid.
         for (auto & slot : slots) {
             slot.prompt_clear();
@@ -1259,22 +1263,31 @@ private:
         prompt_cache.reset();
 
         if (!llama_init->free_context()) {
-            SRV_ERR("%s", "failed to free inference context before model sleep\n");
+            SRV_ERR("%s", "SLEEP 2.0 failed at context release\n");
             return quarantine();
         }
         ctx_tgt = nullptr;
 
-        if (!llama_init->prepare_model_sleep() || !llama_init->commit_model_sleep()) {
-            SRV_ERR("%s", "failed to sleep CUDA model weight buffers\n");
+        SRV_INF("%s", "SLEEP 2.0: preparing pageable-RAM backups for CUDA VMM weights\n");
+        if (!llama_init->prepare_model_sleep()) {
+            SRV_ERR("%s", "SLEEP 2.0 failed while preparing CUDA VMM weight backups\n");
+            return quarantine();
+        }
+
+        SRV_INF("%s", "SLEEP 2.0: committing CUDA VMM unmap operations\n");
+        if (!llama_init->commit_model_sleep()) {
+            SRV_ERR("%s", "SLEEP 2.0 failed while committing CUDA VMM weight sleep\n");
             return quarantine();
         }
 
         model_asleep = true;
         queue_tasks.set_lifecycle_asleep(true);
+        SRV_INF("%s", "SLEEP 2.0 completed: model weights are asleep; llama-server remains running\n");
         return true;
     }
 
     bool sleep_model() {
+        SRV_INF("%s", "SLEEP 2.0 request received by server lifecycle\n");
         bool result = false;
         queue_tasks.run_when_idle([this, &result]() {
             try {
@@ -1290,14 +1303,18 @@ private:
     }
 
     bool wake_model_at_idle() {
+        SRV_INF("%s", "WAKE transition started\n");
         if (model_lifecycle_failed) {
+            SRV_ERR("%s", "WAKE rejected: model lifecycle is quarantined\n");
             return false;
         }
         if (!model_asleep) {
+            SRV_INF("%s", "WAKE request ignored: model is already awake\n");
             return true;
         }
 
         if (!llama_init || !load_model(params_base, true)) {
+            SRV_ERR("%s", "WAKE failed while restoring model weights or recreating inference context\n");
             model_lifecycle_failed = true;
             return false;
         }
@@ -1305,10 +1322,12 @@ private:
         model_asleep = false;
         model_lifecycle_failed = false;
         queue_tasks.set_lifecycle_asleep(false);
+        SRV_INF("%s", "WAKE completed: model weights and inference context are ready\n");
         return true;
     }
 
     bool wake_model() {
+        SRV_INF("%s", "WAKE request received by server lifecycle\n");
         bool result = false;
         queue_tasks.run_when_idle([this, &result]() {
             try {
@@ -5906,6 +5925,7 @@ void server_routes::init_routes() {
     };
 
     this->post_model_sleep = [this](const server_http_req &) {
+        SRV_INF("%s", "HTTP POST /internal/sleep received\n");
         auto res = create_response(true);
         if (!ctx_server.sleep_model()) {
             res->error({
@@ -5920,6 +5940,7 @@ void server_routes::init_routes() {
     };
 
     this->post_model_wake = [this](const server_http_req &) {
+        SRV_INF("%s", "HTTP POST /internal/wake received\n");
         auto res = create_response(true);
         if (!ctx_server.wake_model()) {
             res->error({
