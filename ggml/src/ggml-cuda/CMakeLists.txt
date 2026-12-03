@@ -183,7 +183,7 @@ if (CUDAToolkit_FOUND)
     # Compile the VMM implementation a second time in an isolated test executable.
     # Do not link ggml-cuda here: that target already contains these symbols and
     # must never receive the test-only fault-injection controls.
-    if (LLAMA_BUILD_TESTS AND NOT GGML_CUDA_NO_VMM AND CUDAToolkit_VERSION VERSION_GREATER_EQUAL "11.1")
+    if (LLAMA_BUILD_TESTS AND NOT GGML_CUDA_NO_VMM)
         add_executable(test-cuda-vmm-fault
             ${PROJECT_SOURCE_DIR}/tests/test-cuda-vmm-fault.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/ggml-cuda-vmm.cu
