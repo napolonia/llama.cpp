@@ -66,6 +66,35 @@ int main() {
     }
 
     constexpr size_t size = 64 * 1024;
+
+    ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CU_DEVICE_GET_ATTRIBUTE);
+    if (ggml_cuda_vmm_is_supported(0)) {
+        std::fprintf(stderr, "FAIL: injected VMM capability-query failure was ignored\\n");
+        return 1;
+    }
+    ggml_cuda_vmm_test_reset();
+
+    // Creation failures must release any resources acquired earlier in the path.
+    const ggml_cuda_vmm_test_operation create_failures[] = {
+        GGML_CUDA_VMM_TEST_CUDA_SET_DEVICE,
+        GGML_CUDA_VMM_TEST_CU_INIT,
+        GGML_CUDA_VMM_TEST_CU_DEVICE_GET,
+        GGML_CUDA_VMM_TEST_CU_MEM_GET_ALLOCATION_GRANULARITY,
+        GGML_CUDA_VMM_TEST_CU_MEM_ADDRESS_RESERVE,
+        GGML_CUDA_VMM_TEST_CU_MEM_CREATE,
+        GGML_CUDA_VMM_TEST_CU_MEM_MAP,
+        GGML_CUDA_VMM_TEST_CU_MEM_SET_ACCESS,
+    };
+    for (const auto operation : create_failures) {
+        ggml_cuda_vmm_test_reset();
+        ggml_cuda_vmm_test_fail_next(operation);
+        if (ggml_cuda_vmm_buffer_create(0, size) != nullptr) {
+            std::fprintf(stderr, "FAIL: injected VMM creation failure was ignored\\n");
+            return 1;
+        }
+    }
+    ggml_cuda_vmm_test_reset();
+
     ggml_cuda_vmm_buffer * buffer = ggml_cuda_vmm_buffer_create(0, size);
     if (!buffer) {
         std::fprintf(stderr, "FAIL: unable to create CUDA VMM buffer\n");
@@ -161,6 +190,59 @@ int main() {
                      "handle-release failure was not marked non-retryable") ||
         !ggml_cuda_vmm_buffer_destroy(buffer)) {
         std::fprintf(stderr, "FAIL: failed handle release was not safely destroyable\n");
+        return 1;
+    }
+    buffer = nullptr;
+
+    // If restore fails and the compensating unmap also fails, retain the mapped
+    // handle and mark the buffer non-retryable until destruction reconciles it.
+    ggml_cuda_vmm_buffer * cleanup_buffer = ggml_cuda_vmm_buffer_create(0, size);
+    if (!cleanup_buffer ||
+        !ggml_cuda_vmm_buffer_prepare_sleep(cleanup_buffer) ||
+        !ggml_cuda_vmm_buffer_commit_sleep(cleanup_buffer)) {
+        std::fprintf(stderr, "FAIL: unable to prepare restore-cleanup failure case\\n");
+        return 1;
+    }
+    ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CUDA_MEMCPY);
+    ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CU_MEM_UNMAP);
+    if (ggml_cuda_vmm_buffer_wake(cleanup_buffer) ||
+        !check_state(cleanup_buffer, true, true, false, true, true, true, false,
+                     "failed restore cleanup did not retain CUDA resource bookkeeping") ||
+        !ggml_cuda_vmm_buffer_destroy(cleanup_buffer)) {
+        std::fprintf(stderr, "FAIL: failed restore cleanup was not safely destroyable\\n");
+        return 1;
+    }
+
+    // Exercise the primary-context fallback used when cudaSetDevice fails.
+    buffer = ggml_cuda_vmm_buffer_create(0, size);
+    if (!buffer) {
+        std::fprintf(stderr, "FAIL: unable to create cleanup-context fallback case\\n");
+        return 1;
+    }
+    ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CUDA_SET_DEVICE);
+    if (!ggml_cuda_vmm_buffer_destroy(buffer)) {
+        std::fprintf(stderr, "FAIL: primary-context cleanup fallback failed\\n");
+        return 1;
+    }
+    buffer = nullptr;
+
+    // A failed context push must preserve the resource record for a later retry.
+    orphan = ggml_cuda_vmm_buffer_create(0, size);
+    if (!orphan) {
+        std::fprintf(stderr, "FAIL: unable to create context-push orphan case\\n");
+        return 1;
+    }
+    ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CUDA_SET_DEVICE);
+    ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CU_CTX_PUSH_CURRENT);
+    if (ggml_cuda_vmm_buffer_destroy(orphan) ||
+        !ggml_cuda_vmm_test_get_state(orphan, &orphan_state) ||
+        !orphan_state.orphaned || !orphan_state.mapped) {
+        std::fprintf(stderr, "FAIL: context-push failure lost cleanup bookkeeping\\n");
+        return 1;
+    }
+    buffer = ggml_cuda_vmm_buffer_create(0, size);
+    if (!buffer || !ggml_cuda_vmm_buffer_destroy(buffer)) {
+        std::fprintf(stderr, "FAIL: context-push orphan cleanup retry failed\\n");
         return 1;
     }
     buffer = nullptr;
