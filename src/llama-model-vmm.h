@@ -27,11 +27,11 @@ bool rollback_all(std::vector<Buffer> & buffers, Rollback rollback) {
 
 template<typename Buffer, typename Prepare, typename Rollback>
 bool prepare_all(
-        const std::vector<Buffer> & buffers,
+        std::vector<Buffer> & buffers,
         Prepare prepare,
         Rollback rollback,
         bool * rollback_ok = nullptr) {
-    for (const Buffer & buffer : buffers) {
+    for (Buffer & buffer : buffers) {
         if (!prepare(buffer)) {
             const bool restored = rollback_all(buffers, rollback);
             if (rollback_ok) {
@@ -48,11 +48,11 @@ bool prepare_all(
 
 template<typename Buffer, typename Commit, typename Rollback>
 bool commit_all(
-        const std::vector<Buffer> & buffers,
+        std::vector<Buffer> & buffers,
         Commit commit,
         Rollback rollback,
         bool * rollback_ok = nullptr) {
-    for (const Buffer & buffer : buffers) {
+    for (Buffer & buffer : buffers) {
         if (!commit(buffer)) {
             const bool restored = rollback_all(buffers, rollback);
             if (rollback_ok) {
@@ -71,7 +71,7 @@ template<typename Buffer, typename Wake, typename WakeRetryable,
          typename BufferSize, typename CanBackup, typename Prepare,
          typename Commit, typename Rollback>
 bool wake_all(
-        const std::vector<Buffer> & buffers,
+        std::vector<Buffer> & buffers,
         Wake wake,
         WakeRetryable wake_retryable,
         BufferSize buffer_size,
@@ -91,7 +91,7 @@ bool wake_all(
     std::vector<Buffer> awakened;
     awakened.reserve(buffers.size());
 
-    for (const Buffer & buffer : buffers) {
+    for (Buffer & buffer : buffers) {
         if (wake(buffer)) {
             awakened.push_back(buffer);
             continue;
@@ -121,7 +121,7 @@ bool wake_all(
         }
 
         if (prepared) {
-            for (const Buffer & restored : awakened) {
+            for (Buffer & restored : awakened) {
                 if (!prepare(restored)) {
                     prepared = false;
                     break;
@@ -130,7 +130,7 @@ bool wake_all(
         }
 
         if (prepared) {
-            for (const Buffer & restored : awakened) {
+            for (Buffer & restored : awakened) {
                 if (!commit(restored)) {
                     prepared = false;
                     break;
