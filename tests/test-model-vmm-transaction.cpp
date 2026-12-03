@@ -1,11 +1,9 @@
 #include "llama-model-vmm.h"
 
 #include <cstdio>
-#include <limits>
 #include <vector>
 
 struct fake_buffer {
-    int id;
     bool mapped = true;
     bool sleeping = false;
     bool prepared = false;
@@ -18,6 +16,14 @@ struct fake_buffer {
     size_t size = 64;
 };
 
+using buffer_list = std::vector<fake_buffer *>;
+
+static buffer_list handles(std::vector<fake_buffer> & storage) {
+    buffer_list result;
+    for (auto & buffer : storage) result.push_back(&buffer);
+    return result;
+}
+
 static bool expect(bool condition, const char * message) {
     if (!condition) {
         std::fprintf(stderr, "FAIL: %s\n", message);
@@ -26,65 +32,65 @@ static bool expect(bool condition, const char * message) {
     return true;
 }
 
-static bool prepare(fake_buffer & b) {
-    if (b.fail_prepare || !b.mapped || b.sleeping || b.prepared || b.failed) {
+static bool prepare(fake_buffer * b) {
+    if (b->fail_prepare || !b->mapped || b->sleeping || b->prepared || b->failed) {
         return false;
     }
-    b.prepared = true;
+    b->prepared = true;
     return true;
 }
 
-static bool commit(fake_buffer & b) {
-    if (b.fail_commit || !b.prepared || !b.mapped) {
+static bool commit(fake_buffer * b) {
+    if (b->fail_commit || !b->prepared || !b->mapped) {
         return false;
     }
-    b.mapped = false;
-    b.sleeping = true;
-    b.prepared = false;
+    b->mapped = false;
+    b->sleeping = true;
+    b->prepared = false;
     return true;
 }
 
-static bool rollback(fake_buffer & b) {
-    if (b.fail_rollback || b.failed) {
+static bool rollback(fake_buffer * b) {
+    if (b->fail_rollback || b->failed) {
         return false;
     }
-    if (b.sleeping) {
-        b.mapped = true;
-        b.sleeping = false;
+    if (b->sleeping) {
+        b->mapped = true;
+        b->sleeping = false;
     }
-    b.prepared = false;
+    b->prepared = false;
     return true;
 }
 
-static bool wake(fake_buffer & b) {
-    if (b.fail_wake || b.failed) {
+static bool wake(fake_buffer * b) {
+    if (b->fail_wake || b->failed) {
         return false;
     }
-    if (b.sleeping) {
-        b.mapped = true;
-        b.sleeping = false;
+    if (b->sleeping) {
+        b->mapped = true;
+        b->sleeping = false;
     }
-    return b.mapped && !b.prepared;
+    return b->mapped && !b->prepared;
 }
 
-static bool all_awake(const std::vector<fake_buffer> & buffers) {
-    for (const auto & b : buffers) {
-        if (!b.mapped || b.sleeping || b.prepared || b.failed) return false;
+static bool all_awake(const buffer_list & buffers) {
+    for (const fake_buffer * b : buffers) {
+        if (!b->mapped || b->sleeping || b->prepared || b->failed) return false;
     }
     return true;
 }
 
-static bool all_sleeping(const std::vector<fake_buffer> & buffers) {
-    for (const auto & b : buffers) {
-        if (b.mapped || !b.sleeping || b.prepared || b.failed) return false;
+static bool all_sleeping(const buffer_list & buffers) {
+    for (const fake_buffer * b : buffers) {
+        if (b->mapped || !b->sleeping || b->prepared || b->failed) return false;
     }
     return true;
 }
 
 static bool test_prepare_failure_rolls_back_all() {
-    std::vector<fake_buffer> buffers(3);
-    for (int i = 0; i < 3; ++i) buffers[i].id = i;
-    buffers[1].fail_prepare = true;
+    std::vector<fake_buffer> storage(3);
+    buffer_list buffers = handles(storage);
+    storage[1].fail_prepare = true;
 
     bool rollback_ok = false;
     const bool ok = llama_model_vmm_detail::prepare_all(
@@ -95,12 +101,10 @@ static bool test_prepare_failure_rolls_back_all() {
 }
 
 static bool test_commit_failure_rolls_back_committed_and_prepared() {
-    std::vector<fake_buffer> buffers(3);
-    for (int i = 0; i < 3; ++i) {
-        buffers[i].id = i;
-        buffers[i].prepared = true;
-    }
-    buffers[1].fail_commit = true;
+    std::vector<fake_buffer> storage(3);
+    buffer_list buffers = handles(storage);
+    for (auto & b : storage) b.prepared = true;
+    storage[1].fail_commit = true;
 
     bool rollback_ok = false;
     const bool ok = llama_model_vmm_detail::commit_all(
@@ -111,21 +115,18 @@ static bool test_commit_failure_rolls_back_committed_and_prepared() {
 }
 
 static bool test_wake_failure_resleeps_earlier_buffers() {
-    std::vector<fake_buffer> buffers(3);
-    for (int i = 0; i < 3; ++i) {
-        buffers[i].id = i;
-        buffers[i].mapped = false;
-        buffers[i].sleeping = true;
-    }
-    buffers[2].fail_wake = true;
+    std::vector<fake_buffer> storage(3);
+    buffer_list buffers = handles(storage);
+    for (auto & b : storage) { b.mapped = false; b.sleeping = true; }
+    storage[2].fail_wake = true;
 
     bool retryable = false;
     llama_model_vmm_detail::wake_failure_reason reason;
     const bool ok = llama_model_vmm_detail::wake_all(
         buffers,
         wake,
-        [](const fake_buffer & b) { return b.retryable; },
-        [](const fake_buffer & b) { return b.size; },
+        [](const fake_buffer * b) { return b->retryable; },
+        [](const fake_buffer * b) { return b->size; },
         [](size_t) { return true; },
         prepare,
         commit,
@@ -140,21 +141,18 @@ static bool test_wake_failure_resleeps_earlier_buffers() {
 }
 
 static bool test_backup_preflight_failure_leaves_restored_awake() {
-    std::vector<fake_buffer> buffers(2);
-    for (int i = 0; i < 2; ++i) {
-        buffers[i].id = i;
-        buffers[i].mapped = false;
-        buffers[i].sleeping = true;
-    }
-    buffers[1].fail_wake = true;
+    std::vector<fake_buffer> storage(2);
+    buffer_list buffers = handles(storage);
+    for (auto & b : storage) { b.mapped = false; b.sleeping = true; }
+    storage[1].fail_wake = true;
 
     bool retryable = false;
     llama_model_vmm_detail::wake_failure_reason reason;
     const bool ok = llama_model_vmm_detail::wake_all(
         buffers,
         wake,
-        [](const fake_buffer & b) { return b.retryable; },
-        [](const fake_buffer & b) { return b.size; },
+        [](const fake_buffer * b) { return b->retryable; },
+        [](const fake_buffer * b) { return b->size; },
         [](size_t) { return false; },
         prepare,
         commit,
@@ -165,23 +163,18 @@ static bool test_backup_preflight_failure_leaves_restored_awake() {
            expect(retryable, "valid failed-buffer backup should remain retryable") &&
            expect(reason == llama_model_vmm_detail::wake_failure_reason::backup_preflight,
                   "preflight failure reason should be reported") &&
-           expect(buffers[0].mapped && !buffers[0].sleeping,
+           expect(storage[0].mapped && !storage[0].sleeping,
                   "preflight failure should leave already-restored buffer awake");
 }
 
 static bool test_rebackup_prepare_failure_rolls_back_prepared_buffers() {
-    std::vector<fake_buffer> buffers(3);
-    for (int i = 0; i < 3; ++i) {
-        buffers[i].id = i;
-        buffers[i].mapped = false;
-        buffers[i].sleeping = true;
-    }
-    buffers[2].fail_wake = true;
-    // The second already-restored buffer fails while being re-prepared.
+    std::vector<fake_buffer> storage(3);
+    buffer_list buffers = handles(storage);
+    for (auto & b : storage) { b.mapped = false; b.sleeping = true; }
+    storage[2].fail_wake = true;
     int prepare_calls = 0;
-    auto injected_prepare = [&prepare_calls](fake_buffer & b) {
-        ++prepare_calls;
-        if (prepare_calls == 2) return false;
+    auto injected_prepare = [&prepare_calls](fake_buffer * b) {
+        if (++prepare_calls == 2) return false;
         return prepare(b);
     };
 
@@ -190,8 +183,8 @@ static bool test_rebackup_prepare_failure_rolls_back_prepared_buffers() {
     const bool ok = llama_model_vmm_detail::wake_all(
         buffers,
         wake,
-        [](const fake_buffer & b) { return b.retryable; },
-        [](const fake_buffer & b) { return b.size; },
+        [](const fake_buffer * b) { return b->retryable; },
+        [](const fake_buffer * b) { return b->size; },
         [](size_t) { return true; },
         injected_prepare,
         commit,
@@ -200,22 +193,19 @@ static bool test_rebackup_prepare_failure_rolls_back_prepared_buffers() {
         &reason);
     return expect(!ok, "re-backup prepare failure should fail transaction") &&
            expect(retryable, "successful reconciliation should preserve retryability") &&
-           expect(all_awake(std::vector<fake_buffer>{buffers[0], buffers[1]}),
-                  "prepare failure should clear earlier backup and leave restored buffers awake");
+           expect(storage[0].mapped && !storage[0].sleeping && !storage[0].prepared &&
+                  storage[1].mapped && !storage[1].sleeping && !storage[1].prepared,
+                  "prepare failure should leave restored buffers awake and unprepared");
 }
 
 static bool test_rebackup_commit_failure_reconciles_partial_sleep() {
-    std::vector<fake_buffer> buffers(3);
-    for (int i = 0; i < 3; ++i) {
-        buffers[i].id = i;
-        buffers[i].mapped = false;
-        buffers[i].sleeping = true;
-    }
-    buffers[2].fail_wake = true;
+    std::vector<fake_buffer> storage(3);
+    buffer_list buffers = handles(storage);
+    for (auto & b : storage) { b.mapped = false; b.sleeping = true; }
+    storage[2].fail_wake = true;
     int commit_calls = 0;
-    auto injected_commit = [&commit_calls](fake_buffer & b) {
-        ++commit_calls;
-        if (commit_calls == 2) return false;
+    auto injected_commit = [&commit_calls](fake_buffer * b) {
+        if (++commit_calls == 2) return false;
         return commit(b);
     };
 
@@ -224,8 +214,8 @@ static bool test_rebackup_commit_failure_reconciles_partial_sleep() {
     const bool ok = llama_model_vmm_detail::wake_all(
         buffers,
         wake,
-        [](const fake_buffer & b) { return b.retryable; },
-        [](const fake_buffer & b) { return b.size; },
+        [](const fake_buffer * b) { return b->retryable; },
+        [](const fake_buffer * b) { return b->size; },
         [](size_t) { return true; },
         prepare,
         injected_commit,
@@ -234,27 +224,25 @@ static bool test_rebackup_commit_failure_reconciles_partial_sleep() {
         &reason);
     return expect(!ok, "re-backup commit failure should fail transaction") &&
            expect(retryable, "successful rollback after partial commit should be retryable") &&
-           expect(all_awake(std::vector<fake_buffer>{buffers[0], buffers[1]}),
+           expect(storage[0].mapped && !storage[0].sleeping && !storage[0].prepared &&
+                  storage[1].mapped && !storage[1].sleeping && !storage[1].prepared,
                   "partial re-sleep should be reconciled to awake buffers");
 }
 
 static bool test_reconciliation_failure_disables_retry() {
-    std::vector<fake_buffer> buffers(2);
-    for (int i = 0; i < 2; ++i) {
-        buffers[i].id = i;
-        buffers[i].mapped = false;
-        buffers[i].sleeping = true;
-    }
-    buffers[1].fail_wake = true;
-    buffers[0].fail_rollback = true;
+    std::vector<fake_buffer> storage(2);
+    buffer_list buffers = handles(storage);
+    for (auto & b : storage) { b.mapped = false; b.sleeping = true; }
+    storage[1].fail_wake = true;
+    storage[0].fail_rollback = true;
 
     bool retryable = true;
     llama_model_vmm_detail::wake_failure_reason reason;
     const bool ok = llama_model_vmm_detail::wake_all(
         buffers,
         wake,
-        [](const fake_buffer & b) { return b.retryable; },
-        [](const fake_buffer & b) { return b.size; },
+        [](const fake_buffer * b) { return b->retryable; },
+        [](const fake_buffer * b) { return b->size; },
         [](size_t) { return false; },
         prepare,
         commit,
