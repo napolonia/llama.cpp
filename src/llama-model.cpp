@@ -2946,16 +2946,18 @@ bool llama_model::wake(
                     rollback_backup_bytes, retained_host_model_bytes)) {
                 LLAMA_LOG_WARN(
                     "%s: cannot safely re-backup %.1f MiB of already-restored "
-                    "weights; leaving the worker for full-unload recovery\\n",
+                    "weights; leaving the worker for bounded retry or full-unload recovery\n",
                     __func__,
                     (double) rollback_backup_bytes / (1024.0 * 1024.0));
                 prepared = false;
             }
 
-            for (ggml_backend_buffer_t restored : awakened) {
-                if (!ggml_backend_cuda_buffer_vmm_prepare_sleep(restored)) {
-                    prepared = false;
-                    break;
+            if (prepared) {
+                for (ggml_backend_buffer_t restored : awakened) {
+                    if (!ggml_backend_cuda_buffer_vmm_prepare_sleep(restored)) {
+                        prepared = false;
+                        break;
+                    }
                 }
             }
 
