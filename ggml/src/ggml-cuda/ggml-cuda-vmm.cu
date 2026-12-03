@@ -338,7 +338,9 @@ static bool ggml_cuda_vmm_release_handle(ggml_cuda_vmm_buffer * buffer) {
 // Creates a new physical allocation and maps it at the buffer's existing VA.
 static bool ggml_cuda_vmm_map(ggml_cuda_vmm_buffer * buffer) {
     CUdevice device;
-    if (cuDeviceGet(&device, buffer->physical_device) != CUDA_SUCCESS) {
+    const CUresult device_result = cuDeviceGet(&device, buffer->physical_device);
+    if (device_result != CUDA_SUCCESS) {
+        GGML_LOG_ERROR("%s: cuDeviceGet failed during VMM map (error %d)\n", __func__, (int) device_result);
         return false;
     }
 
@@ -347,12 +349,16 @@ static bool ggml_cuda_vmm_map(ggml_cuda_vmm_buffer * buffer) {
     prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
     prop.location.id = device;
 
-    if (cuMemCreate(&buffer->handle, buffer->mapped_size, &prop, 0) != CUDA_SUCCESS) {
+    const CUresult create_result = cuMemCreate(&buffer->handle, buffer->mapped_size, &prop, 0);
+    if (create_result != CUDA_SUCCESS) {
+        GGML_LOG_ERROR("%s: cuMemCreate failed during VMM map (bytes=%zu, error %d)\n", __func__, buffer->mapped_size, (int) create_result);
         return false;
     }
     buffer->handle_valid = true;
 
-    if (cuMemMap(buffer->address, buffer->mapped_size, 0, buffer->handle, 0) != CUDA_SUCCESS) {
+    const CUresult map_result = cuMemMap(buffer->address, buffer->mapped_size, 0, buffer->handle, 0);
+    if (map_result != CUDA_SUCCESS) {
+        GGML_LOG_ERROR("%s: cuMemMap failed during VMM map (bytes=%zu, error %d)\n", __func__, buffer->mapped_size, (int) map_result);
         if (!ggml_cuda_vmm_release_handle(buffer)) {
             buffer->failed = true;
         }
@@ -364,7 +370,9 @@ static bool ggml_cuda_vmm_map(ggml_cuda_vmm_buffer * buffer) {
     access.location = prop.location;
     access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
 
-    if (cuMemSetAccess(buffer->address, buffer->mapped_size, &access, 1) != CUDA_SUCCESS) {
+    const CUresult access_result = cuMemSetAccess(buffer->address, buffer->mapped_size, &access, 1);
+    if (access_result != CUDA_SUCCESS) {
+        GGML_LOG_ERROR("%s: cuMemSetAccess failed during VMM map (error %d)\n", __func__, (int) access_result);
         if (cuMemUnmap(buffer->address, buffer->mapped_size) == CUDA_SUCCESS) {
             buffer->mapped = false;
             if (!ggml_cuda_vmm_release_handle(buffer)) {
@@ -397,6 +405,7 @@ static bool ggml_cuda_vmm_restore(ggml_cuda_vmm_buffer * buffer) {
         : copy_result;
 
     if (sync_result != cudaSuccess) {
+        GGML_LOG_ERROR("%s: CUDA restore copy/synchronization failed (copy=%d, sync=%d: %s)\n", __func__, (int) copy_result, (int) sync_result, cudaGetErrorString(sync_result));
         if (cuMemUnmap(buffer->address, buffer->mapped_size) == CUDA_SUCCESS) {
             buffer->mapped = false;
             if (!ggml_cuda_vmm_release_handle(buffer)) {
@@ -482,13 +491,19 @@ bool ggml_cuda_vmm_buffer_prepare_sleep(ggml_cuda_vmm_buffer * buffer) {
         return false;
     }
 
-    if (!ggml_cuda_vmm_set_device(buffer->physical_device) ||
-        cudaDeviceSynchronize() != cudaSuccess) {
+    if (!ggml_cuda_vmm_set_device(buffer->physical_device)) {
+        GGML_LOG_ERROR("%s: failed to select CUDA device %d before VMM sleep backup\n", __func__, buffer->physical_device);
+        return false;
+    }
+    const cudaError_t initial_sync = cudaDeviceSynchronize();
+    if (initial_sync != cudaSuccess) {
+        GGML_LOG_ERROR("%s: CUDA synchronization failed before VMM sleep backup (error %d: %s)\n", __func__, (int) initial_sync, cudaGetErrorString(initial_sync));
         return false;
     }
 
     void * backup = ggml_cuda_vmm_allocate_backup(buffer->logical_size);
     if (!backup) {
+        GGML_LOG_ERROR("%s: failed to allocate pageable VMM sleep backup (bytes=%zu)\n", __func__, buffer->logical_size);
         return false;
     }
 
@@ -503,6 +518,7 @@ bool ggml_cuda_vmm_buffer_prepare_sleep(ggml_cuda_vmm_buffer * buffer) {
         : copy_result;
 
     if (sync_result != cudaSuccess) {
+        GGML_LOG_ERROR("%s: CUDA device-to-host VMM sleep backup failed (copy=%d, sync=%d: %s)\n", __func__, (int) copy_result, (int) sync_result, cudaGetErrorString(sync_result));
         std::free(backup);
         return false;
     }
@@ -518,8 +534,13 @@ bool ggml_cuda_vmm_buffer_commit_sleep(ggml_cuda_vmm_buffer * buffer) {
         return false;
     }
 
-    if (!ggml_cuda_vmm_set_device(buffer->physical_device) ||
-        cuMemUnmap(buffer->address, buffer->mapped_size) != CUDA_SUCCESS) {
+    if (!ggml_cuda_vmm_set_device(buffer->physical_device)) {
+        GGML_LOG_ERROR("%s: failed to select CUDA device %d before VMM sleep unmap\n", __func__, buffer->physical_device);
+        return false;
+    }
+    const CUresult unmap_result = cuMemUnmap(buffer->address, buffer->mapped_size);
+    if (unmap_result != CUDA_SUCCESS) {
+        GGML_LOG_ERROR("%s: cuMemUnmap failed while committing VMM sleep (bytes=%zu, error %d)\n", __func__, buffer->mapped_size, (int) unmap_result);
         return false;
     }
 
