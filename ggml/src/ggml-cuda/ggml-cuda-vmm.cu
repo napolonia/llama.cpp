@@ -150,7 +150,6 @@ bool ggml_cuda_vmm_can_backup(
 
 bool ggml_cuda_vmm_can_allocate_host(
         size_t required_bytes,
-        size_t reclaimable_bytes,
         size_t max_ram_bytes,
         size_t reserve_bytes) {
     if (required_bytes == 0) {
@@ -164,14 +163,6 @@ bool ggml_cuda_vmm_can_allocate_host(
     size_t available_bytes = 0;
     if (!ggml_cuda_vmm_get_available_host_memory(&available_bytes)) {
         return false;
-    }
-
-    // Sleeping VMM backups are pageable allocations that successful restore
-    // releases. Count only their exact logical allocation size as reclaimable.
-    if (reclaimable_bytes > std::numeric_limits<size_t>::max() - available_bytes) {
-        available_bytes = std::numeric_limits<size_t>::max();
-    } else {
-        available_bytes += reclaimable_bytes;
     }
 
     return required_bytes <= available_bytes
@@ -638,17 +629,13 @@ size_t ggml_cuda_vmm_buffer_get_mapped_size(const ggml_cuda_vmm_buffer * buffer)
     return buffer ? buffer->mapped_size : 0;
 }
 
-size_t ggml_cuda_vmm_buffer_get_backup_size(const ggml_cuda_vmm_buffer * buffer) {
-    return buffer && buffer->sleeping && buffer->backup ? buffer->logical_size : 0;
-}
-
 #else
 
 bool ggml_cuda_vmm_can_backup(size_t, size_t, size_t) {
     return false;
 }
 
-bool ggml_cuda_vmm_can_allocate_host(size_t, size_t, size_t, size_t) {
+bool ggml_cuda_vmm_can_allocate_host(size_t, size_t, size_t) {
     return false;
 }
 
@@ -698,10 +685,6 @@ bool ggml_cuda_vmm_buffer_is_sleeping(const ggml_cuda_vmm_buffer *) {
 }
 
 size_t ggml_cuda_vmm_buffer_get_mapped_size(const ggml_cuda_vmm_buffer *) {
-    return 0;
-}
-
-size_t ggml_cuda_vmm_buffer_get_backup_size(const ggml_cuda_vmm_buffer *) {
     return 0;
 }
 

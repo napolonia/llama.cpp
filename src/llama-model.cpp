@@ -2833,7 +2833,7 @@ bool llama_model::wake(
                 ggml_backend_cuda_buffer_vmm_get_backup_size(buffer);
             if (backup_bytes == 0 || backup_bytes > mapped_size ||
                 backup_bytes > std::numeric_limits<size_t>::max() - reclaimable_host_bytes) {
-                LLAMA_LOG_WARN("%s: invalid or overflowing VMM host backup size during wake\\n", __func__);
+                LLAMA_LOG_WARN("%s: invalid or overflowing VMM host backup size during wake\n", __func__);
                 return false;
             }
             reclaimable_host_bytes += backup_bytes;
@@ -2848,7 +2848,7 @@ bool llama_model::wake(
             additional_context_compute_host_bytes, reclaimable_host_bytes)) {
         LLAMA_LOG_WARN(
             "%s: refusing VMM wake; %.1f MiB of host context/compute memory "
-            "does not fit even after reclaiming %.1f MiB of pageable weight backups\\n",
+            "does not fit even after reclaiming %.1f MiB of pageable weight backups\n",
             __func__,
             (double) additional_context_compute_host_bytes / (1024.0 * 1024.0),
             (double) reclaimable_host_bytes / (1024.0 * 1024.0));
