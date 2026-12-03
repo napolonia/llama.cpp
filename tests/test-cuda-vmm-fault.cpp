@@ -69,7 +69,7 @@ int main() {
 
     ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CU_DEVICE_GET_ATTRIBUTE);
     if (ggml_cuda_vmm_is_supported(0)) {
-        std::fprintf(stderr, "FAIL: injected VMM capability-query failure was ignored\\n");
+        std::fprintf(stderr, "FAIL: injected VMM capability-query failure was ignored\n");
         return 1;
     }
     ggml_cuda_vmm_test_reset();
@@ -89,12 +89,14 @@ int main() {
         ggml_cuda_vmm_test_reset();
         ggml_cuda_vmm_test_fail_next(operation);
         if (ggml_cuda_vmm_buffer_create(0, size) != nullptr) {
-            std::fprintf(stderr, "FAIL: injected VMM creation failure was ignored\\n");
+            std::fprintf(stderr, "FAIL: injected VMM creation failure was ignored\n");
             return 1;
         }
     }
     ggml_cuda_vmm_test_reset();
 
+    ggml_cuda_vmm_buffer * orphan = nullptr;
+    ggml_cuda_vmm_test_state orphan_state = {};
     ggml_cuda_vmm_buffer * buffer = ggml_cuda_vmm_buffer_create(0, size);
     if (!buffer) {
         std::fprintf(stderr, "FAIL: unable to create CUDA VMM buffer\n");
@@ -200,7 +202,7 @@ int main() {
     if (!cleanup_buffer ||
         !ggml_cuda_vmm_buffer_prepare_sleep(cleanup_buffer) ||
         !ggml_cuda_vmm_buffer_commit_sleep(cleanup_buffer)) {
-        std::fprintf(stderr, "FAIL: unable to prepare restore-cleanup failure case\\n");
+        std::fprintf(stderr, "FAIL: unable to prepare restore-cleanup failure case\n");
         return 1;
     }
     ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CUDA_MEMCPY);
@@ -209,19 +211,19 @@ int main() {
         !check_state(cleanup_buffer, true, true, false, true, true, true, false,
                      "failed restore cleanup did not retain CUDA resource bookkeeping") ||
         !ggml_cuda_vmm_buffer_destroy(cleanup_buffer)) {
-        std::fprintf(stderr, "FAIL: failed restore cleanup was not safely destroyable\\n");
+        std::fprintf(stderr, "FAIL: failed restore cleanup was not safely destroyable\n");
         return 1;
     }
 
     // Exercise the primary-context fallback used when cudaSetDevice fails.
     buffer = ggml_cuda_vmm_buffer_create(0, size);
     if (!buffer) {
-        std::fprintf(stderr, "FAIL: unable to create cleanup-context fallback case\\n");
+        std::fprintf(stderr, "FAIL: unable to create cleanup-context fallback case\n");
         return 1;
     }
     ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CUDA_SET_DEVICE);
     if (!ggml_cuda_vmm_buffer_destroy(buffer)) {
-        std::fprintf(stderr, "FAIL: primary-context cleanup fallback failed\\n");
+        std::fprintf(stderr, "FAIL: primary-context cleanup fallback failed\n");
         return 1;
     }
     buffer = nullptr;
@@ -229,7 +231,7 @@ int main() {
     // A failed context push must preserve the resource record for a later retry.
     orphan = ggml_cuda_vmm_buffer_create(0, size);
     if (!orphan) {
-        std::fprintf(stderr, "FAIL: unable to create context-push orphan case\\n");
+        std::fprintf(stderr, "FAIL: unable to create context-push orphan case\n");
         return 1;
     }
     ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CUDA_SET_DEVICE);
@@ -237,19 +239,19 @@ int main() {
     if (ggml_cuda_vmm_buffer_destroy(orphan) ||
         !ggml_cuda_vmm_test_get_state(orphan, &orphan_state) ||
         !orphan_state.orphaned || !orphan_state.mapped) {
-        std::fprintf(stderr, "FAIL: context-push failure lost cleanup bookkeeping\\n");
+        std::fprintf(stderr, "FAIL: context-push failure lost cleanup bookkeeping\n");
         return 1;
     }
     buffer = ggml_cuda_vmm_buffer_create(0, size);
     if (!buffer || !ggml_cuda_vmm_buffer_destroy(buffer)) {
-        std::fprintf(stderr, "FAIL: context-push orphan cleanup retry failed\\n");
+        std::fprintf(stderr, "FAIL: context-push orphan cleanup retry failed\n");
         return 1;
     }
     buffer = nullptr;
 
     // Destruction failures retain an orphan record. The next allocation retries
     // cleanup before reserving another virtual address.
-    ggml_cuda_vmm_buffer * orphan = ggml_cuda_vmm_buffer_create(0, size);
+    orphan = ggml_cuda_vmm_buffer_create(0, size);
     if (!orphan) {
         std::fprintf(stderr, "FAIL: unable to create unmap-orphan test buffer\n");
         return 1;
@@ -259,7 +261,6 @@ int main() {
         std::fprintf(stderr, "FAIL: injected unmap failure did not retain the buffer\n");
         return 1;
     }
-    ggml_cuda_vmm_test_state orphan_state = {};
     if (!ggml_cuda_vmm_test_get_state(orphan, &orphan_state) ||
         !orphan_state.orphaned || !orphan_state.mapped) {
         std::fprintf(stderr, "FAIL: failed unmap was not retained on the orphan list\n");
