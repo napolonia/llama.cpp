@@ -442,6 +442,11 @@ if (GGML_CUDA AND TARGET ggml-cuda)
     set_tests_properties(test-cuda-vmm PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+if (TARGET test-cuda-vmm-fault)
+    add_test(NAME test-cuda-vmm-fault COMMAND test-cuda-vmm-fault)
+    set_tests_properties(test-cuda-vmm-fault PROPERTIES SKIP_RETURN_CODE 77 LABELS behavior)
+endif()
+
 # dummy executable - not installed
 get_filename_component(TEST_TARGET test-c.c NAME_WE)
 add_executable(${TEST_TARGET} test-c.c)
