@@ -11,6 +11,7 @@ bool ggml_cuda_vmm_can_backup(
         size_t reserve_bytes);
 bool ggml_cuda_vmm_can_allocate_host(
         size_t required_bytes,
+        size_t reclaimable_bytes,
         size_t max_ram_bytes,
         size_t reserve_bytes);
 bool ggml_cuda_vmm_can_restore(
@@ -34,3 +35,4 @@ bool ggml_cuda_vmm_buffer_destroy(ggml_cuda_vmm_buffer * buffer);
 void * ggml_cuda_vmm_buffer_get_ptr(ggml_cuda_vmm_buffer * buffer);
 bool ggml_cuda_vmm_buffer_is_sleeping(const ggml_cuda_vmm_buffer * buffer);
 size_t ggml_cuda_vmm_buffer_get_mapped_size(const ggml_cuda_vmm_buffer * buffer);
+size_t ggml_cuda_vmm_buffer_get_backup_size(const ggml_cuda_vmm_buffer * buffer);
