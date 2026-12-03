@@ -431,6 +431,14 @@ if (TARGET cpp-httplib)
     endif()
 endif()
 
+
+# CUDA VMM lifecycle smoke test: exercises a small allocation without a model.
+if (GGML_CUDA AND TARGET ggml-cuda)
+    llama_build_and_test(test-cuda-vmm.cpp LABEL behavior LINK ggml-cuda)
+    target_include_directories(test-cuda-vmm PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda)
+    set_tests_properties(test-cuda-vmm PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # dummy executable - not installed
 get_filename_component(TEST_TARGET test-c.c NAME_WE)
 add_executable(${TEST_TARGET} test-c.c)
