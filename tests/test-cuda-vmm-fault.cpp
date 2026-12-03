@@ -154,10 +154,7 @@ int main() {
 
     // Failure to release a restored physical handle is non-retryable. Destruction
     // must still unmap and release the retained resources.
-    if (!ggml_cuda_vmm_buffer_prepare_sleep(buffer) ||
-        !ggml_cuda_vmm_buffer_commit_sleep(buffer)) {
-        return fail("unable to prepare handle-release failure case");
-    }
+    // The final retry in the loop leaves the buffer sleeping again.
     ggml_cuda_vmm_test_fail_next(GGML_CUDA_VMM_TEST_CU_MEM_RELEASE);
     if (ggml_cuda_vmm_buffer_wake(buffer) ||
         !check_state(buffer, true, true, false, true, true, true, false,
