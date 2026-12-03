@@ -1,6 +1,7 @@
 #include "llama-model-vmm.h"
 
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 struct fake_buffer {
@@ -229,6 +230,48 @@ static bool test_rebackup_commit_failure_reconciles_partial_sleep() {
                   "partial re-sleep should be reconciled to awake buffers");
 }
 
+static bool test_rollback_failure_is_reported() {
+    std::vector<fake_buffer> storage(2);
+    buffer_list buffers = handles(storage);
+    storage[1].fail_prepare = true;
+    storage[0].fail_rollback = true;
+
+    bool rollback_ok = true;
+    const bool ok = llama_model_vmm_detail::prepare_all(
+        buffers, prepare, rollback, &rollback_ok);
+    return expect(!ok, "prepare failure should fail transaction") &&
+           expect(!rollback_ok, "failed rollback must be surfaced to caller") &&
+           expect(storage[0].prepared, "failed rollback should retain unresolved prepared state");
+}
+
+static bool test_backup_size_overflow_disables_rebackup() {
+    std::vector<fake_buffer> storage(3);
+    buffer_list buffers = handles(storage);
+    for (auto & b : storage) { b.mapped = false; b.sleeping = true; }
+    storage[0].size = std::numeric_limits<size_t>::max();
+    storage[2].fail_wake = true;
+
+    bool retryable = false;
+    llama_model_vmm_detail::wake_failure_reason reason;
+    const bool ok = llama_model_vmm_detail::wake_all(
+        buffers,
+        wake,
+        [](const fake_buffer * b) { return b->retryable; },
+        [](const fake_buffer * b) { return b->size; },
+        [](size_t) { return true; },
+        prepare,
+        commit,
+        rollback,
+        &retryable,
+        &reason);
+    return expect(!ok, "later wake failure should fail transaction") &&
+           expect(retryable, "successful reconciliation should preserve retryability") &&
+           expect(reason == llama_model_vmm_detail::wake_failure_reason::backup_size_overflow,
+                  "backup size overflow should be identified") &&
+           expect(storage[0].mapped && !storage[0].sleeping,
+                  "overflow should leave previously restored buffers awake");
+}
+
 static bool test_reconciliation_failure_disables_retry() {
     std::vector<fake_buffer> storage(2);
     buffer_list buffers = handles(storage);
@@ -262,6 +305,8 @@ int main() {
     if (!test_backup_preflight_failure_leaves_restored_awake()) return 1;
     if (!test_rebackup_prepare_failure_rolls_back_prepared_buffers()) return 1;
     if (!test_rebackup_commit_failure_reconciles_partial_sleep()) return 1;
+    if (!test_rollback_failure_is_reported()) return 1;
+    if (!test_backup_size_overflow_disables_rebackup()) return 1;
     if (!test_reconciliation_failure_disables_retry()) return 1;
     std::fprintf(stderr, "PASS: multi-buffer VMM model transaction scenarios\n");
     return 0;
