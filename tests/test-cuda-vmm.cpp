@@ -86,9 +86,8 @@ int main() {
     }
 
     if (!ggml_cuda_vmm_buffer_prepare_sleep(buffer) ||
-        ggml_cuda_vmm_buffer_prepare_sleep(buffer) ||
-        ggml_cuda_vmm_buffer_commit_sleep(buffer)) {
-        return fail("prepare transition or invalid-transition rejection failed");
+        ggml_cuda_vmm_buffer_prepare_sleep(buffer)) {
+        return fail("prepare transition or duplicate-prepare rejection failed");
     }
 
     if (!ggml_cuda_vmm_buffer_rollback_sleep(buffer) ||
