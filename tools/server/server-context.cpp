@@ -1201,7 +1201,9 @@ private:
         if (!model_tgt) return "model is unavailable";
         if (!params_base.mmproj.path.empty()) return "multimodal projector is configured";
         if (params_base.speculative.has_dft()) return "draft speculative decoding is configured";
-        if (!params_base.speculative.types.empty()) return "speculative decoding is configured";
+        if (std::any_of(params_base.speculative.types.begin(), params_base.speculative.types.end(), [](common_speculative_type type) {
+                return type != COMMON_SPECULATIVE_TYPE_NONE;
+            })) return "speculative decoding is configured";
         if (!params_base.lora_adapters.empty()) return "LoRA adapters are configured";
         if (!params_base.control_vectors.empty()) return "control vectors are configured";
         if (params_base.sampling.backend_sampling) return "backend sampling is enabled";
