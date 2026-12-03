@@ -80,9 +80,18 @@ static void * ggml_cuda_vmm_allocate_backup(size_t size) {
 #define cuMemRelease(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_MEM_RELEASE, CUDA_ERROR_UNKNOWN, ::cuMemRelease(__VA_ARGS__))
 #define cuMemAddressFree(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_MEM_ADDRESS_FREE, CUDA_ERROR_UNKNOWN, ::cuMemAddressFree(__VA_ARGS__))
 #define cuDevicePrimaryCtxRetain(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_DEVICE_PRIMARY_CTX_RETAIN, CUDA_ERROR_UNKNOWN, ::cuDevicePrimaryCtxRetain(__VA_ARGS__))
-#define cuCtxPushCurrent(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_CTX_PUSH_CURRENT, CUDA_ERROR_UNKNOWN, ::cuCtxPushCurrent(__VA_ARGS__))
-#define cuCtxPopCurrent(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_CTX_POP_CURRENT, CUDA_ERROR_UNKNOWN, ::cuCtxPopCurrent(__VA_ARGS__))
-#define cuDevicePrimaryCtxRelease(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_DEVICE_PRIMARY_CTX_RELEASE, CUDA_ERROR_UNKNOWN, ::cuDevicePrimaryCtxRelease(__VA_ARGS__))
+// CUDA headers expose these legacy names as object-like aliases to the _v2
+// symbols. Undefine the aliases before installing test wrappers, and call
+// the versioned declarations explicitly to avoid recursive macro expansion.
+#undef cuCtxPushCurrent
+#define cuCtxPushCurrent(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_CTX_PUSH_CURRENT, CUDA_ERROR_UNKNOWN, ::cuCtxPushCurrent_v2(__VA_ARGS__))
+#undef cuCtxPopCurrent
+#define cuCtxPopCurrent(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_CTX_POP_CURRENT, CUDA_ERROR_UNKNOWN, ::cuCtxPopCurrent_v2(__VA_ARGS__))
+#undef cuDevicePrimaryCtxRelease
+#define cuDevicePrimaryCtxRelease(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CU_DEVICE_PRIMARY_CTX_RELEASE, CUDA_ERROR_UNKNOWN, ::cuDevicePrimaryCtxRelease_v2(__VA_ARGS__))
+
+
+
 #define cudaSetDevice(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CUDA_SET_DEVICE, cudaErrorUnknown, ::cudaSetDevice(__VA_ARGS__))
 #define cudaDeviceSynchronize(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CUDA_DEVICE_SYNCHRONIZE, cudaErrorUnknown, ::cudaDeviceSynchronize(__VA_ARGS__))
 #define cudaMemcpy(...) GGML_CUDA_VMM_TEST_CALL(GGML_CUDA_VMM_TEST_CUDA_MEMCPY, cudaErrorUnknown, ::cudaMemcpy(__VA_ARGS__))
