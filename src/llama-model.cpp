@@ -2809,6 +2809,7 @@ bool llama_model::wake(
 
     size_t total_model_bytes = 0;
     size_t restore_bytes = 0;
+    size_t reclaimable_host_bytes = 0;
 
     for (ggml_backend_buffer_t buffer : buffers) {
         const size_t mapped_size =
@@ -2827,7 +2828,34 @@ bool llama_model::wake(
                 return false;
             }
             restore_bytes += mapped_size;
+
+            const size_t backup_bytes =
+                ggml_backend_cuda_buffer_vmm_get_backup_size(buffer);
+            if (backup_bytes == 0 || backup_bytes > mapped_size ||
+                backup_bytes > std::numeric_limits<size_t>::max() - reclaimable_host_bytes) {
+                LLAMA_LOG_WARN("%s: invalid or overflowing VMM host backup size during wake\\n", __func__);
+                return false;
+            }
+            reclaimable_host_bytes += backup_bytes;
         }
+    }
+
+    // Preflight host context/compute memory before restoring any VMM weights.
+    // The exact pageable backup allocations are reclaimable because each is freed
+    // after its corresponding successful restore.
+    if (additional_context_compute_host_bytes > 0 &&
+        !ggml_backend_cuda_buffer_vmm_can_allocate_host(
+            additional_context_compute_host_bytes, reclaimable_host_bytes)) {
+        LLAMA_LOG_WARN(
+            "%s: refusing VMM wake; %.1f MiB of host context/compute memory "
+            "does not fit even after reclaiming %.1f MiB of pageable weight backups\\n",
+            __func__,
+            (double) additional_context_compute_host_bytes / (1024.0 * 1024.0),
+            (double) reclaimable_host_bytes / (1024.0 * 1024.0));
+        if (retryable) {
+            *retryable = true;
+        }
+        return false;
     }
 
     if (restore_bytes > 0 || additional_context_compute_vram_bytes > 0) {
@@ -2899,12 +2927,12 @@ bool llama_model::wake(
         awakened.push_back(buffer);
     }
 
-    // VMM weight backups have now been released. Check that the host-side
-    // context/KV/compute allocations can be recreated while preserving the
-    // configured system-RAM reserve. A failed check leaves weights awake;
-    // the caller may retry once, but must unload if the retry also fails.
+    // Recheck after restore with no reclaimable bytes: this catches host-memory
+    // changes between preflight and context recreation. A failed check leaves
+    // weights awake; the caller may retry once, but must unload if it fails again.
     if (additional_context_compute_host_bytes > 0 &&
-        !ggml_backend_cuda_buffer_vmm_can_allocate_host(additional_context_compute_host_bytes)) {
+        !ggml_backend_cuda_buffer_vmm_can_allocate_host(
+            additional_context_compute_host_bytes, 0)) {
         LLAMA_LOG_WARN(
             "%s: refusing context recreation; %.1f MiB of host context/compute "
             "memory is not available with configured RAM headroom\n",

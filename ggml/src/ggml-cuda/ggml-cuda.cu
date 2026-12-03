@@ -1105,6 +1105,15 @@ size_t ggml_backend_cuda_buffer_vmm_get_mapped_size(ggml_backend_buffer_t buffer
     return ggml_cuda_vmm_buffer_get_mapped_size(ctx->vmm);
 }
 
+size_t ggml_backend_cuda_buffer_vmm_get_backup_size(ggml_backend_buffer_t buffer) {
+    if (!ggml_backend_cuda_buffer_is_vmm(buffer)) {
+        return 0;
+    }
+
+    auto * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+    return ggml_cuda_vmm_buffer_get_backup_size(ctx->vmm);
+}
+
 static bool ggml_backend_cuda_vmm_read_memory_limit(
         const char * name,
         size_t default_mb,
@@ -1148,7 +1157,9 @@ bool ggml_backend_cuda_buffer_vmm_can_backup(size_t required_bytes) {
         reserve_bytes);
 }
 
-bool ggml_backend_cuda_buffer_vmm_can_allocate_host(size_t required_bytes) {
+bool ggml_backend_cuda_buffer_vmm_can_allocate_host(
+        size_t required_bytes,
+        size_t reclaimable_bytes) {
     size_t max_ram_bytes = 0;
     size_t reserve_bytes = 0;
     if (!ggml_backend_cuda_vmm_read_memory_limit(
@@ -1159,7 +1170,7 @@ bool ggml_backend_cuda_buffer_vmm_can_allocate_host(size_t required_bytes) {
     }
 
     return ggml_cuda_vmm_can_allocate_host(
-        required_bytes, max_ram_bytes, reserve_bytes);
+        required_bytes, reclaimable_bytes, max_ram_bytes, reserve_bytes);
 }
 
 bool ggml_backend_cuda_buffer_vmm_can_restore(
