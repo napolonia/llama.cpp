@@ -2756,10 +2756,12 @@ bool llama_model::prepare_sleep() {
     if (!ggml_backend_cuda_buffer_vmm_can_backup(
             total_backup_bytes, retained_host_model_bytes)) {
         LLAMA_LOG_WARN(
-            "%s: refusing VMM sleep; %.1f MiB of weight backups would exceed "
-            "the configured RAM limit, available memory or reserved headroom\n",
+            "%s: refusing VMM sleep; %.1f MiB of pageable backups plus %.1f MiB "
+            "of retained host model weights exceed the configured RAM limit, "
+            "available memory or reserved headroom\n",
             __func__,
-            (double) total_backup_bytes / (1024.0 * 1024.0));
+            (double) total_backup_bytes / (1024.0 * 1024.0),
+            (double) retained_host_model_bytes / (1024.0 * 1024.0));
         return false;
     }
 
@@ -2882,9 +2884,11 @@ bool llama_model::wake(
             additional_context_compute_host_bytes, reclaimable_host_bytes,
             retained_host_model_bytes)) {
         LLAMA_LOG_WARN(
-            "%s: refusing VMM wake; %.1f MiB of host context/compute memory "
-            "does not fit even after reclaiming %.1f MiB of pageable weight backups\n",
+            "%s: refusing VMM wake; %.1f MiB of retained host weights and %.1f MiB "
+            "of context/compute memory exceed the RAM limit or available headroom "
+            "even after reclaiming %.1f MiB of pageable weight backups\n",
             __func__,
+            (double) retained_host_model_bytes / (1024.0 * 1024.0),
             (double) additional_context_compute_host_bytes / (1024.0 * 1024.0),
             (double) reclaimable_host_bytes / (1024.0 * 1024.0));
         if (retryable) {

@@ -1443,8 +1443,9 @@ static bool common_init_result_measure_context_compute_memory(
     ggml_backend_dev_t context_device = nullptr;
 
     // Capture the real context/KV and scheduler compute allocations before
-    // destroying the context. Host buffers are checked after VMM backups
-    // have been released during wake.
+    // destroying the context. Wake preflight checks these host allocations
+    // before restoring weights, accounting for the pageable backups that
+    // successful restoration releases, then rechecks available RAM afterward.
     const llama_memory_breakdown breakdown = llama_get_memory_breakdown(context);
     for (const auto & [buft, usage] : breakdown) {
         if (usage.context == 0 && usage.compute == 0) {
