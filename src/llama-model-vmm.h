@@ -15,9 +15,9 @@ enum class wake_failure_reason {
 };
 
 template<typename Buffer, typename Rollback>
-bool rollback_all(const std::vector<Buffer> & buffers, Rollback rollback) {
+bool rollback_all(std::vector<Buffer> & buffers, Rollback rollback) {
     bool success = true;
-    for (const Buffer & buffer : buffers) {
+    for (Buffer & buffer : buffers) {
         if (!rollback(buffer)) {
             success = false;
         }
@@ -101,7 +101,7 @@ bool wake_all(
         bool prepared = true;
         size_t rollback_backup_bytes = 0;
 
-        for (const Buffer & restored : awakened) {
+        for (Buffer & restored : awakened) {
             const size_t size = buffer_size(restored);
             if (size > std::numeric_limits<size_t>::max() - rollback_backup_bytes) {
                 prepared = false;
