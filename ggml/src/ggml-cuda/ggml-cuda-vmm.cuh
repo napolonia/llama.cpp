@@ -4,6 +4,35 @@
 
 struct ggml_cuda_vmm_buffer;
 
+#if defined(GGML_CUDA_VMM_TESTING)
+// Private fault-injection controls. These declarations are absent from production builds.
+enum ggml_cuda_vmm_test_operation {
+    GGML_CUDA_VMM_TEST_HOST_ALLOC = 0,
+    GGML_CUDA_VMM_TEST_CU_INIT,
+    GGML_CUDA_VMM_TEST_CU_DEVICE_GET,
+    GGML_CUDA_VMM_TEST_CU_DEVICE_GET_ATTRIBUTE,
+    GGML_CUDA_VMM_TEST_CU_MEM_GET_ALLOCATION_GRANULARITY,
+    GGML_CUDA_VMM_TEST_CU_MEM_ADDRESS_RESERVE,
+    GGML_CUDA_VMM_TEST_CU_MEM_CREATE,
+    GGML_CUDA_VMM_TEST_CU_MEM_MAP,
+    GGML_CUDA_VMM_TEST_CU_MEM_SET_ACCESS,
+    GGML_CUDA_VMM_TEST_CU_MEM_UNMAP,
+    GGML_CUDA_VMM_TEST_CU_MEM_RELEASE,
+    GGML_CUDA_VMM_TEST_CU_MEM_ADDRESS_FREE,
+    GGML_CUDA_VMM_TEST_CU_DEVICE_PRIMARY_CTX_RETAIN,
+    GGML_CUDA_VMM_TEST_CU_CTX_PUSH_CURRENT,
+    GGML_CUDA_VMM_TEST_CU_CTX_POP_CURRENT,
+    GGML_CUDA_VMM_TEST_CU_DEVICE_PRIMARY_CTX_RELEASE,
+    GGML_CUDA_VMM_TEST_CUDA_SET_DEVICE,
+    GGML_CUDA_VMM_TEST_CUDA_DEVICE_SYNCHRONIZE,
+    GGML_CUDA_VMM_TEST_CUDA_MEMCPY,
+    GGML_CUDA_VMM_TEST_CUDA_MEM_GET_INFO,
+};
+
+void ggml_cuda_vmm_test_fail_next(enum ggml_cuda_vmm_test_operation operation);
+void ggml_cuda_vmm_test_reset();
+#endif
+
 // physical_device is the physical CUDA ordinal, not llama.cpp's virtual device ID.
 bool ggml_cuda_vmm_can_backup(
         size_t required_backup_bytes,
