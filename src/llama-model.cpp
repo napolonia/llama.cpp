@@ -2705,6 +2705,7 @@ bool llama_model::no_alloc() const {
     return params.no_alloc;
 }
 
+#ifdef GGML_USE_CUDA
 static bool llama_model_get_retained_host_bytes(
         const llama_model * model,
         size_t & host_bytes) {
@@ -2725,6 +2726,7 @@ static bool llama_model_get_retained_host_bytes(
 
     return true;
 }
+#endif // GGML_USE_CUDA
 
 bool llama_model::prepare_sleep() {
 #ifdef GGML_USE_CUDA
