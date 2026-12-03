@@ -18,7 +18,7 @@ bool ggml_cuda_vmm_can_restore(
         size_t restore_bytes,
         size_t total_model_bytes,
         size_t additional_context_compute_bytes,
-        size_t max_model_bytes,
+        size_t max_vram_bytes,
         size_t reserve_bytes);
 bool ggml_cuda_vmm_is_supported(int physical_device);
 ggml_cuda_vmm_buffer * ggml_cuda_vmm_buffer_create(int physical_device, size_t size);
