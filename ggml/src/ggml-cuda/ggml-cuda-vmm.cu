@@ -150,9 +150,14 @@ bool ggml_cuda_vmm_can_backup(
 
 bool ggml_cuda_vmm_can_allocate_host(
         size_t required_bytes,
+        size_t max_ram_bytes,
         size_t reserve_bytes) {
     if (required_bytes == 0) {
         return true;
+    }
+
+    if (required_bytes > max_ram_bytes) {
+        return false;
     }
 
     size_t available_bytes = 0;
@@ -194,9 +199,19 @@ bool ggml_cuda_vmm_can_restore(
         size_t restore_bytes,
         size_t total_model_bytes,
         size_t additional_context_compute_bytes,
-        size_t max_model_bytes,
+        size_t max_vram_bytes,
         size_t reserve_bytes) {
-    if (total_model_bytes == 0 || total_model_bytes > max_model_bytes) {
+    if (total_model_bytes == 0 || total_model_bytes > max_vram_bytes) {
+        return false;
+    }
+
+    // The configured VRAM budget covers both retained model weights and
+    // the GPU context/compute allocations that must be recreated.
+    if (additional_context_compute_bytes >
+        std::numeric_limits<size_t>::max() - total_model_bytes) {
+        return false;
+    }
+    if (total_model_bytes + additional_context_compute_bytes > max_vram_bytes) {
         return false;
     }
 
@@ -620,7 +635,7 @@ bool ggml_cuda_vmm_can_backup(size_t, size_t, size_t) {
     return false;
 }
 
-bool ggml_cuda_vmm_can_allocate_host(size_t, size_t) {
+bool ggml_cuda_vmm_can_allocate_host(size_t, size_t, size_t) {
     return false;
 }
 
