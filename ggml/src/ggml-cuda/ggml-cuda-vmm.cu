@@ -562,7 +562,7 @@ static bool ggml_cuda_vmm_buffer_destroy_impl(ggml_cuda_vmm_buffer * buffer) {
         return true;
     }
 
-    CUdevice device;
+    CUdevice device = {};
     bool pushed = false;
     bool success = ggml_cuda_vmm_push_cleanup_context(buffer->physical_device, &device, &pushed);
     if (!success) {
