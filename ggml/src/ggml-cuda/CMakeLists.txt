@@ -204,6 +204,18 @@ if (CUDAToolkit_FOUND)
             CUDA::cudart
             CUDA::cuda_driver
         )
+
+        # Keep this CUDA-language target in the directory where CUDA is enabled.
+        # It is an opt-in diagnostic and is deliberately not registered with CTest.
+        add_executable(test-cuda-vmm-kernel
+            ${CMAKE_SOURCE_DIR}/tests/test-cuda-vmm-kernel.cu
+        )
+        set_target_properties(test-cuda-vmm-kernel PROPERTIES
+            CUDA_STANDARD 17
+            CUDA_STANDARD_REQUIRED ON
+        )
+        target_include_directories(test-cuda-vmm-kernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_link_libraries(test-cuda-vmm-kernel PRIVATE ggml-cuda CUDA::cudart)
     endif()
 
     if (GGML_CUDA_NCCL)
