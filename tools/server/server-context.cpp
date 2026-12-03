@@ -1192,6 +1192,10 @@ private:
     }
 
     bool can_retain_model_for_sleep() const {
+        // MTMD currently owns non-VMM projector weights, backend scheduler/compute
+        // buffers, and audio stream/generation state. Some audio projectors also
+        // own independent llama_model instances. Keep mmproj configurations on
+        // full worker unload/reload until MTMD has a coordinated VMM lifecycle.
         return llama_init && ctx_tgt && model_tgt &&
             params_base.mmproj.path.empty() &&
             !params_base.speculative.has_dft() &&
