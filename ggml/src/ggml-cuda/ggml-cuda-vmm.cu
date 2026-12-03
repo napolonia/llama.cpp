@@ -43,20 +43,20 @@ struct ggml_cuda_vmm_buffer {
 #if defined(GGML_CUDA_VMM_TESTING)
 #include <atomic>
 
-static std::atomic<int> ggml_cuda_vmm_test_failure{-1};
+static std::atomic<uint32_t> ggml_cuda_vmm_test_failure_mask{0};
 
 static bool ggml_cuda_vmm_test_should_fail(enum ggml_cuda_vmm_test_operation operation) {
-    int expected = static_cast<int>(operation);
-    return ggml_cuda_vmm_test_failure.compare_exchange_strong(
-        expected, -1, std::memory_order_relaxed);
+    const uint32_t bit = 1u << static_cast<unsigned int>(operation);
+    return (ggml_cuda_vmm_test_failure_mask.fetch_and(~bit, std::memory_order_relaxed) & bit) != 0;
 }
 
 void ggml_cuda_vmm_test_fail_next(enum ggml_cuda_vmm_test_operation operation) {
-    ggml_cuda_vmm_test_failure.store(static_cast<int>(operation), std::memory_order_relaxed);
+    const uint32_t bit = 1u << static_cast<unsigned int>(operation);
+    ggml_cuda_vmm_test_failure_mask.fetch_or(bit, std::memory_order_relaxed);
 }
 
 void ggml_cuda_vmm_test_reset() {
-    ggml_cuda_vmm_test_failure.store(-1, std::memory_order_relaxed);
+    ggml_cuda_vmm_test_failure_mask.store(0, std::memory_order_relaxed);
 }
 
 static void * ggml_cuda_vmm_allocate_backup(size_t size) {
