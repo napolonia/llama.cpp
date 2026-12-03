@@ -7,6 +7,7 @@
 #include "llama-mmap.h"
 #include "llama-cparams.h"
 #include "llama-model-loader.h"
+#include "llama-model-vmm.h"
 
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-iswa.h"
@@ -2767,13 +2768,20 @@ bool llama_model::prepare_sleep() {
         return false;
     }
 
-    for (ggml_backend_buffer_t buffer : buffers) {
-        if (!ggml_backend_cuda_buffer_vmm_prepare_sleep(buffer)) {
-            if (!rollback_sleep()) {
-                LLAMA_LOG_ERROR("%s: failed to roll back all model weight buffers after prepare-sleep failure\n", __func__);
-            }
-            return false;
+    bool rollback_ok = true;
+    if (!llama_model_vmm_detail::prepare_all(
+            buffers,
+            [](ggml_backend_buffer_t buffer) {
+                return ggml_backend_cuda_buffer_vmm_prepare_sleep(buffer);
+            },
+            [](ggml_backend_buffer_t buffer) {
+                return ggml_backend_cuda_buffer_vmm_rollback_sleep(buffer);
+            },
+            &rollback_ok)) {
+        if (!rollback_ok) {
+            LLAMA_LOG_ERROR("%s: failed to roll back all model weight buffers after prepare-sleep failure\n", __func__);
         }
+        return false;
     }
 
     return true;
@@ -2789,13 +2797,20 @@ bool llama_model::commit_sleep() {
         return false;
     }
 
-    for (ggml_backend_buffer_t buffer : buffers) {
-        if (!ggml_backend_cuda_buffer_vmm_commit_sleep(buffer)) {
-            if (!rollback_sleep()) {
-                LLAMA_LOG_ERROR("%s: failed to restore all model weight buffers after commit-sleep failure\n", __func__);
-            }
-            return false;
+    bool rollback_ok = true;
+    if (!llama_model_vmm_detail::commit_all(
+            buffers,
+            [](ggml_backend_buffer_t buffer) {
+                return ggml_backend_cuda_buffer_vmm_commit_sleep(buffer);
+            },
+            [](ggml_backend_buffer_t buffer) {
+                return ggml_backend_cuda_buffer_vmm_rollback_sleep(buffer);
+            },
+            &rollback_ok)) {
+        if (!rollback_ok) {
+            LLAMA_LOG_ERROR("%s: failed to restore all model weight buffers after commit-sleep failure\n", __func__);
         }
+        return false;
     }
 
     return true;
@@ -2811,15 +2826,11 @@ bool llama_model::rollback_sleep() {
         return false;
     }
 
-    bool success = true;
-
-    for (ggml_backend_buffer_t buffer : buffers) {
-        if (!ggml_backend_cuda_buffer_vmm_rollback_sleep(buffer)) {
-            success = false;
-        }
-    }
-
-    return success;
+    return llama_model_vmm_detail::rollback_all(
+            buffers,
+            [](ggml_backend_buffer_t buffer) {
+                return ggml_backend_cuda_buffer_vmm_rollback_sleep(buffer);
+            });
 #else
     return false;
 #endif
@@ -2919,79 +2930,46 @@ bool llama_model::wake(
         }
     }
 
-    std::vector<ggml_backend_buffer_t> awakened;
-    awakened.reserve(buffers.size());
-
-    for (ggml_backend_buffer_t buffer : buffers) {
-        if (!ggml_backend_cuda_buffer_vmm_wake(buffer)) {
-            // Retry only if the failed buffer still has a valid sleeping backup.
-            // Reconcile every buffer already restored in this attempt as well.
-            bool retryable_failure =
-                ggml_backend_cuda_buffer_vmm_wake_retryable(buffer);
-            bool prepared = true;
-
-            // Re-sleeping buffers restored earlier in this attempt allocates
-            // fresh pageable backups. Buffers not yet restored still own their
-            // original backups, so preflight only the bytes that must be
-            // allocated again before attempting that rollback.
-            size_t rollback_backup_bytes = 0;
-            for (ggml_backend_buffer_t restored : awakened) {
-                const size_t size = ggml_backend_buffer_get_size(restored);
-                if (size > std::numeric_limits<size_t>::max() - rollback_backup_bytes) {
-                    prepared = false;
-                    break;
-                }
-                rollback_backup_bytes += size;
-            }
-            if (prepared && rollback_backup_bytes > 0 &&
-                !ggml_backend_cuda_buffer_vmm_can_backup(
-                    rollback_backup_bytes, retained_host_model_bytes)) {
-                LLAMA_LOG_WARN(
-                    "%s: cannot safely re-backup %.1f MiB of already-restored "
-                    "weights; leaving the worker for bounded retry or full-unload recovery\n",
-                    __func__,
-                    (double) rollback_backup_bytes / (1024.0 * 1024.0));
-                prepared = false;
-            }
-
-            if (prepared) {
-                for (ggml_backend_buffer_t restored : awakened) {
-                    if (!ggml_backend_cuda_buffer_vmm_prepare_sleep(restored)) {
-                        prepared = false;
-                        break;
-                    }
-                }
-            }
-
-            if (prepared) {
-                for (ggml_backend_buffer_t restored : awakened) {
-                    if (!ggml_backend_cuda_buffer_vmm_commit_sleep(restored)) {
-                        prepared = false;
-                        break;
-                    }
-                }
-            }
-
-            if (!prepared) {
-                bool rollback_ok = true;
-                for (ggml_backend_buffer_t restored : awakened) {
-                    if (!ggml_backend_cuda_buffer_vmm_rollback_sleep(restored)) {
-                        rollback_ok = false;
-                    }
-                }
-                if (!rollback_ok) {
-                    LLAMA_LOG_ERROR("%s: model weight buffers may be left in a mixed state after wake failure\n", __func__);
-                }
-                retryable_failure = retryable_failure && rollback_ok;
-            }
-
-            if (retryable) {
-                *retryable = retryable_failure;
-            }
-            return false;
+    bool wake_retryable = false;
+    llama_model_vmm_detail::wake_failure_reason wake_failure =
+        llama_model_vmm_detail::wake_failure_reason::none;
+    if (!llama_model_vmm_detail::wake_all(
+            buffers,
+            [](ggml_backend_buffer_t buffer) {
+                return ggml_backend_cuda_buffer_vmm_wake(buffer);
+            },
+            [](ggml_backend_buffer_t buffer) {
+                return ggml_backend_cuda_buffer_vmm_wake_retryable(buffer);
+            },
+            [](ggml_backend_buffer_t buffer) {
+                return ggml_backend_buffer_get_size(buffer);
+            },
+            [retained_host_model_bytes](size_t backup_bytes) {
+                return ggml_backend_cuda_buffer_vmm_can_backup(
+                    backup_bytes, retained_host_model_bytes);
+            },
+            [](ggml_backend_buffer_t buffer) {
+                return ggml_backend_cuda_buffer_vmm_prepare_sleep(buffer);
+            },
+            [](ggml_backend_buffer_t buffer) {
+                return ggml_backend_cuda_buffer_vmm_commit_sleep(buffer);
+            },
+            [](ggml_backend_buffer_t buffer) {
+                return ggml_backend_cuda_buffer_vmm_rollback_sleep(buffer);
+            },
+            &wake_retryable,
+            &wake_failure)) {
+        if (wake_failure == llama_model_vmm_detail::wake_failure_reason::backup_size_overflow) {
+            LLAMA_LOG_ERROR("%s: overflow while sizing rollback backups after VMM wake failure\n", __func__);
+        } else if (wake_failure == llama_model_vmm_detail::wake_failure_reason::backup_preflight) {
+            LLAMA_LOG_WARN("%s: insufficient host memory to re-backup already-restored VMM weights\n", __func__);
+        } else if (wake_failure == llama_model_vmm_detail::wake_failure_reason::reconciliation) {
+            LLAMA_LOG_ERROR("%s: model weight buffers may be left in a mixed state after wake failure\n", __func__);
         }
-
-        awakened.push_back(buffer);
+        if (retryable) {
+            *retryable = wake_retryable;
+        }
+        return false;
     }
 
     // Recheck after restore with no reclaimable bytes: this catches host-memory
