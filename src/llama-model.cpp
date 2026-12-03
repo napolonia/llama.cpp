@@ -2879,8 +2879,7 @@ bool llama_model::wake(
     // Preflight host context/compute memory before restoring any VMM weights.
     // The exact pageable backup allocations are reclaimable because each is freed
     // after its corresponding successful restore.
-    if (additional_context_compute_host_bytes > 0 &&
-        !ggml_backend_cuda_buffer_vmm_can_allocate_host(
+    if (!ggml_backend_cuda_buffer_vmm_can_allocate_host(
             additional_context_compute_host_bytes, reclaimable_host_bytes,
             retained_host_model_bytes)) {
         LLAMA_LOG_WARN(
@@ -2969,8 +2968,7 @@ bool llama_model::wake(
     // Recheck after restore with no reclaimable bytes: this catches host-memory
     // changes between preflight and context recreation. A failed check leaves
     // weights awake; the caller may retry once, but must unload if it fails again.
-    if (additional_context_compute_host_bytes > 0 &&
-        !ggml_backend_cuda_buffer_vmm_can_allocate_host(
+    if (!ggml_backend_cuda_buffer_vmm_can_allocate_host(
             additional_context_compute_host_bytes, 0,
             retained_host_model_bytes)) {
         LLAMA_LOG_WARN(
