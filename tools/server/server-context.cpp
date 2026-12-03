@@ -1191,19 +1191,26 @@ private:
         model_lifecycle_failed = false;
     }
 
-    bool can_retain_model_for_sleep() const {
+    std::string model_sleep_unavailable_reason() const {
         // MTMD currently owns non-VMM projector weights, backend scheduler/compute
         // buffers, and audio stream/generation state. Some audio projectors also
         // own independent llama_model instances. Keep mmproj configurations on
         // full worker unload/reload until MTMD has a coordinated VMM lifecycle.
-        return llama_init && ctx_tgt && model_tgt &&
-            params_base.mmproj.path.empty() &&
-            !params_base.speculative.has_dft() &&
-            params_base.speculative.types.empty() &&
-            params_base.lora_adapters.empty() &&
-            params_base.control_vectors.empty() &&
-            !params_base.sampling.backend_sampling &&
-            decision.type == COMMON_DECISION_TYPE_NONE;
+        if (!llama_init) return "model initializer is unavailable";
+        if (!ctx_tgt) return "inference context is unavailable";
+        if (!model_tgt) return "model is unavailable";
+        if (!params_base.mmproj.path.empty()) return "multimodal projector is configured";
+        if (params_base.speculative.has_dft()) return "draft speculative decoding is configured";
+        if (!params_base.speculative.types.empty()) return "speculative decoding is configured";
+        if (!params_base.lora_adapters.empty()) return "LoRA adapters are configured";
+        if (!params_base.control_vectors.empty()) return "control vectors are configured";
+        if (params_base.sampling.backend_sampling) return "backend sampling is enabled";
+        if (decision.type != COMMON_DECISION_TYPE_NONE) return "decision-model mode is enabled";
+        return {};
+    }
+
+    bool can_retain_model_for_sleep() const {
+        return model_sleep_unavailable_reason().empty();
     }
 
     bool sleep_model_at_idle() {
@@ -1223,7 +1230,9 @@ private:
             return false;
         };
 
-        if (!can_retain_model_for_sleep()) {
+        const std::string unavailable_reason = model_sleep_unavailable_reason();
+        if (!unavailable_reason.empty()) {
+            SRV_ERR("cannot retain model for sleep: %s\\n", unavailable_reason.c_str());
             return quarantine();
         }
 
