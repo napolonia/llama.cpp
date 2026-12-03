@@ -125,11 +125,30 @@ int main() {
         return fail("wake did not restore original contents and address");
     }
 
-    if (!ggml_cuda_vmm_buffer_destroy(buffer)) {
-        std::fprintf(stderr, "FAIL: VMM buffer destruction failed\n");
+    // Destruction must also clean up a prepared buffer with a host backup.
+    if (!ggml_cuda_vmm_buffer_prepare_sleep(buffer) ||
+        !ggml_cuda_vmm_buffer_destroy(buffer)) {
+        std::fprintf(stderr, "FAIL: destruction of prepared VMM buffer failed\n");
+        return 1;
+    }
+    buffer = nullptr;
+
+    // A sleeping buffer has no physical mapping, but still owns its VA
+    // reservation and pageable-RAM backup; destruction must release both.
+    ggml_cuda_vmm_buffer * sleeping_buffer = ggml_cuda_vmm_buffer_create(0, size);
+    if (!sleeping_buffer ||
+        !ggml_cuda_vmm_buffer_prepare_sleep(sleeping_buffer) ||
+        !ggml_cuda_vmm_buffer_commit_sleep(sleeping_buffer) ||
+        !ggml_cuda_vmm_buffer_is_sleeping(sleeping_buffer) ||
+        ggml_cuda_vmm_buffer_get_backup_size(sleeping_buffer) != size ||
+        !ggml_cuda_vmm_buffer_destroy(sleeping_buffer)) {
+        std::fprintf(stderr, "FAIL: destruction of sleeping VMM buffer failed\n");
+        if (sleeping_buffer) {
+            ggml_cuda_vmm_buffer_destroy(sleeping_buffer);
+        }
         return 1;
     }
 
-    std::fprintf(stderr, "PASS: CUDA VMM contents, prepare/commit/rollback/wake/destroy\n");
+    std::fprintf(stderr, "PASS: CUDA VMM contents, transitions and state-aware destruction\n");
     return 0;
 }
