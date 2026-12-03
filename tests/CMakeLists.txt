@@ -434,11 +434,10 @@ endif()
 
 # CUDA VMM lifecycle smoke test: exercises a small allocation without a model.
 if (GGML_CUDA AND TARGET ggml-cuda)
-    # Compile as CUDA so the toolkit headers and runtime are provided by the
-    # CUDA language toolchain, without relying on directory-scoped imported
-    # targets from ggml/src/ggml-cuda.
-    set_source_files_properties(test-cuda-vmm.cpp PROPERTIES LANGUAGE CUDA)
-    llama_build_and_test(test-cuda-vmm.cpp LABEL behavior LINK ggml-cuda)
+    # The CUDA backend finds the toolkit in its own directory scope. Find it
+    # here as well so this C++ test gets the runtime headers and link target.
+    find_package(CUDAToolkit REQUIRED)
+    llama_build_and_test(test-cuda-vmm.cpp LABEL behavior LINK ggml-cuda CUDA::cudart)
     target_include_directories(test-cuda-vmm PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda)
     set_tests_properties(test-cuda-vmm PROPERTIES SKIP_RETURN_CODE 77)
 endif()
