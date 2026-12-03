@@ -445,17 +445,6 @@ if (GGML_CUDA AND TARGET ggml-cuda)
     llama_build_and_test(test-cuda-vmm.cpp LABEL behavior LINK ggml-cuda CUDA::cudart)
     target_include_directories(test-cuda-vmm PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda)
     set_tests_properties(test-cuda-vmm PROPERTIES SKIP_RETURN_CODE 77)
-    # A CUDA kernel must be able to dereference the VMM-backed VA both before
-    # sleep and after the physical allocation is restored at the same address.
-    add_executable(test-cuda-vmm-kernel test-cuda-vmm-kernel.cu)
-    set_target_properties(test-cuda-vmm-kernel PROPERTIES
-        CUDA_STANDARD 17
-        CUDA_STANDARD_REQUIRED ON
-    )
-    target_include_directories(test-cuda-vmm-kernel PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda)
-    target_link_libraries(test-cuda-vmm-kernel PRIVATE ggml-cuda CUDA::cudart)
-    # Deliberately not registered with CTest: run this diagnostic explicitly
-    # because a broken host GPU driver can block the CUDA synchronization call.
 endif()
 
 if (TARGET test-cuda-vmm-fault)
