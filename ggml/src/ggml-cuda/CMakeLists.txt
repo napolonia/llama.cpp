@@ -180,6 +180,26 @@ if (CUDAToolkit_FOUND)
         target_link_libraries(ggml-cuda PRIVATE CUDA::cuda_driver)
     endif()
 
+    # Compile the VMM implementation a second time in an isolated test executable.
+    # Do not link ggml-cuda here: that target already contains these symbols and
+    # must never receive the test-only fault-injection controls.
+    if (LLAMA_BUILD_TESTS AND NOT GGML_CUDA_NO_VMM AND CUDAToolkit_VERSION VERSION_GREATER_EQUAL "11.1")
+        add_executable(test-cuda-vmm-fault
+            ${PROJECT_SOURCE_DIR}/tests/test-cuda-vmm-fault.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/ggml-cuda-vmm.cu
+        )
+        target_compile_definitions(test-cuda-vmm-fault PRIVATE GGML_CUDA_VMM_TESTING)
+        target_include_directories(test-cuda-vmm-fault PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}
+            $<TARGET_PROPERTY:ggml-cuda,INCLUDE_DIRECTORIES>
+        )
+        target_link_libraries(test-cuda-vmm-fault PRIVATE
+            ggml-base
+            CUDA::cudart
+            CUDA::cuda_driver
+        )
+    endif()
+
     if (GGML_CUDA_NCCL)
         find_package(NCCL)
         if (NCCL_FOUND)
