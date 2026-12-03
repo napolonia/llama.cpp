@@ -2927,6 +2927,31 @@ bool llama_model::wake(
             bool retryable_failure =
                 ggml_backend_cuda_buffer_vmm_wake_retryable(buffer);
             bool prepared = true;
+
+            // Re-sleeping buffers restored earlier in this attempt allocates
+            // fresh pageable backups. Buffers not yet restored still own their
+            // original backups, so preflight only the bytes that must be
+            // allocated again before attempting that rollback.
+            size_t rollback_backup_bytes = 0;
+            for (ggml_backend_buffer_t restored : awakened) {
+                const size_t size = ggml_backend_buffer_get_size(restored);
+                if (size > std::numeric_limits<size_t>::max() - rollback_backup_bytes) {
+                    prepared = false;
+                    break;
+                }
+                rollback_backup_bytes += size;
+            }
+            if (prepared && rollback_backup_bytes > 0 &&
+                !ggml_backend_cuda_buffer_vmm_can_backup(
+                    rollback_backup_bytes, retained_host_model_bytes)) {
+                LLAMA_LOG_WARN(
+                    "%s: cannot safely re-backup %.1f MiB of already-restored "
+                    "weights; leaving the worker for full-unload recovery\\n",
+                    __func__,
+                    (double) rollback_backup_bytes / (1024.0 * 1024.0));
+                prepared = false;
+            }
+
             for (ggml_backend_buffer_t restored : awakened) {
                 if (!ggml_backend_cuda_buffer_vmm_prepare_sleep(restored)) {
                     prepared = false;
