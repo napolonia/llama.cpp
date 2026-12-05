@@ -821,7 +821,7 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
         GGML_ASSERT(ptr == (void *) ((char *)(pool_addr) + pool_used));
     }
 };
-#endif // defined(GGML_USE_VMM)
+#endif // defined(GGML_USE_VMM) && !defined(GGML_CUDA_NO_POOL_VMM)
 
 // Debug pool for NVIDIA compute-sanitizer, e.g.
 // `GGML_CUDA_POOL_DEBUG=1 compute-sanitizer --tool memcheck ./build/bin/test-backend-ops -b CUDA0`
