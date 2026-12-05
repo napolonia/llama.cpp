@@ -53,3 +53,25 @@ llama_memory_breakdown_print: | memory breakdown [MiB] | total   free     self  
 llama_memory_breakdown_print: |   - CUDA0 (RTX 4090)   | 24077 =  945 + (19187 = 17904 +     384 +     898) +        3945 |
 llama_memory_breakdown_print: |   - Host               |                 58271 = 58259 +       0 +      12                |
 ```
+
+## Multimodal projector estimate-only breakdown
+
+Use `--fit-print on` to request the no-allocation memory breakdown. When a
+projector is configured, pass `--mmproj /path/to/mmproj.gguf` as well:
+
+```bash
+./build/bin/llama-fit-params --model /path/to/model.gguf \\
+    --mmproj /path/to/mmproj.gguf --fit-print on
+```
+
+The existing rows report the main model's per-device model, context and
+compute estimates. Additional rows use the format `MMProj <device> <total_mb>`
+and report the aggregate MTMD projector footprint (projector weights plus
+MTMD compute buffers) for each backend device. Host-backed CPU, integrated-GPU
+and CPU-side accelerator devices are reported as `Host`.
+
+This is estimate-only output, not measured runtime usage. The projector rows
+are not split into model/context/compute because MTMD exposes an aggregate
+per-device total. Supplying `--mmproj` without `--fit-print on` is rejected:
+the normal CLI argument-fitting mode does not yet include projector memory in
+its fit calculation.
