@@ -349,7 +349,53 @@ static common_chat_msg simple_msg(const std::string & role, const std::string & 
     return msg;
 }
 
+static void test_thinking_capability_detection() {
+    const std::string toggle_template = R"(
+{%- for message in messages -%}
+{{- '<|im_start|>' + message.role + '\\n' + message.content + '<|im_end|>\\n' }}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+    {%- if enable_thinking is defined and enable_thinking is false -%}
+        {{- '<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n' }}
+    {%- else -%}
+        {{- '<|im_start|>assistant\\n<think>\\n' }}
+    {%- endif -%}
+{%- endif -%}
+)";
+    auto toggle_templates = common_chat_templates_init(nullptr, toggle_template);
+    const auto toggle_caps = common_chat_templates_get_caps(toggle_templates.get());
+    assert(toggle_caps.at("supports_reasoning_channel").get<bool>());
+    assert(toggle_caps.at("supports_thinking_toggle").get<bool>());
+
+    const std::string fixed_template = R"(
+{%- for message in messages -%}
+{{- '<|im_start|>' + message.role + '\\n' + message.content + '<|im_end|>\\n' }}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+    {{- '<|im_start|>assistant\\n<think>\\n' }}
+{%- endif -%}
+)";
+    auto fixed_templates = common_chat_templates_init(nullptr, fixed_template);
+    const auto fixed_caps = common_chat_templates_get_caps(fixed_templates.get());
+    assert(fixed_caps.at("supports_reasoning_channel").get<bool>());
+    assert(!fixed_caps.at("supports_thinking_toggle").get<bool>());
+
+    const std::string plain_template = R"(
+{%- for message in messages -%}
+{{- '<|im_start|>' + message.role + '\\n' + message.content + '<|im_end|>\\n' }}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+    {{- '<|im_start|>assistant\\n' }}
+{%- endif -%}
+)";
+    auto plain_templates = common_chat_templates_init(nullptr, plain_template);
+    const auto plain_caps = common_chat_templates_get_caps(plain_templates.get());
+    assert(!plain_caps.at("supports_reasoning_channel").get<bool>());
+    assert(!plain_caps.at("supports_thinking_toggle").get<bool>());
+}
+
 int main_automated_tests(void) {
+    test_thinking_capability_detection();
     // jinja::enable_debug(true);
 
     std::vector<llama_chat_message> conversation {
