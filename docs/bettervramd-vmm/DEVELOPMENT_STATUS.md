@@ -2,7 +2,7 @@
 
 **Snapshot:** 2026-12-05  
 **Branch:** bettervramd-vmm  
-**Source baseline reviewed:** 1c6ef85af36af413924164c5108f0b2a2f93589e
+**Source baseline reviewed:** e3255df70561d7f08bffc64435d6e1953f147512
 
 ## Implementation status
 
@@ -20,6 +20,7 @@
 | IPC stream events/cancellation | Implemented | Correlated chunk events; independent request-ID cancellation channel. |
 | GGML_CUDA_NO_POOL_VMM | Source implemented; validation partial | Legacy temporary pool can be selected without disabling custom weight VMM. |
 | MMProj estimate-only reporting | Implemented; build- and estimate-verified | Aggregate MMProj totals printed by backend device in fit-print mode. CPU-backed/null-device compute entries are normalized and combined into one Host row; fit-params accepts the worker-matching --no-kv-unified option. |
+| Chat-template reasoning capability discovery | Implemented in source; validation pending | Exposes separate reasoning-channel and real per-request thinking-toggle capability flags in chat_template_caps; cached at template initialization and accessible through /props plus private worker IPC props command. Tests are authored but not executed. |
 
 ## Verification record
 
@@ -83,3 +84,4 @@ Not accepted:
 4. The current WSL GPU-PV/DXG failure must be resolved before further CUDA acceptance attempts.
 5. The supplementary MMProj estimate is build- and estimate-verified; its no-allocation results remain estimates and do not replace runtime accounting.
 6. The retained sleep path remains restricted for configurations whose auxiliary state is not safely reconstructed.
+7. Chat-template capability discovery is source-implemented but still needs the llama.cpp chat-template test target and a complete server build.
