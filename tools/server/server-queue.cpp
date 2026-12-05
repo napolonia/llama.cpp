@@ -382,7 +382,7 @@ void server_queue::yield_to_queue(std::function<void()> && work) {
     }
 }
 
-void server_queue::start_loop(int64_t idle_sleep_ms) {
+void server_queue::start_loop(int64_t idle_sleep_ms, std::function<void()> on_started) {
     {
         std::unique_lock<std::mutex> lock(mutex_tasks);
         running = true;
@@ -397,6 +397,13 @@ void server_queue::start_loop(int64_t idle_sleep_ms) {
     worker.busy     = false;
     worker.yielding = false;
     worker.thread = std::thread([this]() { worker_loop(); });
+
+    // Called after the queue is marked running and its worker thread exists.
+    // betterVRAMd uses this to announce IPC readiness without racing requests
+    // against start_loop() initialization.
+    if (on_started) {
+        on_started();
+    }
 
     constexpr auto max_wait_time = std::chrono::seconds(1);
     auto should_sleep = [&]() -> bool {

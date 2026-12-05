@@ -1,6 +1,7 @@
 #include "server-connect.h"
 #include "server-context.h"
 #include "server-http.h"
+#include "server-ipc.h"
 #include "server-models.h"
 #include "server-cors-proxy.h"
 #include "server-stream.h"
@@ -14,6 +15,9 @@
 #include "log.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <cstdlib>
 #include <atomic>
 #include <clocale>
 #include <exception>
@@ -647,9 +651,41 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
 // instance
 //
 
+// betterVRAMd passes one connected AF_UNIX socket descriptor to its owned
+// worker. Absence of the variable preserves the normal standalone HTTP server.
+static int server_ipc_fd_from_env() {
+    const char * raw = std::getenv("VRAMD_CONTROL_FD");
+    if (raw == nullptr) {
+        return -1;
+    }
+    errno = 0;
+    char * end = nullptr;
+    const long value = std::strtol(raw, &end, 10);
+    if (errno != 0 || end == raw || *end != '\0' || value < 0 || value > INT_MAX) {
+        return -2;
+    }
+    return static_cast<int>(value);
+}
+
 static int server_run_instance(common_params & params, server_role & role, common_models_handler & models_handler, const server_run_opts & opts) {
     // a router child reports its state to the router, a single-model server to its own /models/sse clients
     const bool managed = role.is_managed_by_router();
+    const int ipc_fd = server_ipc_fd_from_env();
+    if (ipc_fd == -2) {
+        SRV_ERR("%s", "VRAMD_CONTROL_FD must contain a valid non-negative file descriptor\n");
+        return 1;
+    }
+    const bool ipc_mode = ipc_fd >= 0;
+    if (ipc_mode && managed) {
+        SRV_ERR("%s", "betterVRAMd IPC mode cannot be used for a router-managed child\n");
+        return 1;
+    }
+    if (ipc_mode && (params.server_connect || params.ui_mcp_proxy
+            || !params.server_tools.empty() || !params.server_tools_runtime.empty()
+            || !params.mcp_servers_config.empty() || !params.mcp_servers_json.empty())) {
+        SRV_ERR("%s", "betterVRAMd IPC mode does not enable HTTP server-connect, tools or MCP features\n");
+        return 1;
+    }
     const std::string model_name = server_get_model_name(params);
     server_models_sse sse(/* replay_last */ true);
     std::atomic<bool> sse_stopping = false;
@@ -673,40 +709,52 @@ static int server_run_instance(common_params & params, server_role & role, commo
     server_tools   tools;
 
     server_http_context ctx_http;
-    if (!ctx_http.init(params)) {
-        SRV_ERR("%s", "failed to initialize HTTP server\n");
-        return 1;
+    if (!ipc_mode) {
+        if (!ctx_http.init(params)) {
+            SRV_ERR("%s", "failed to initialize HTTP server\n");
+            return 1;
+        }
+
+        server_register_routes(ctx_http, routes);
+        server_register_stream_routes(ctx_http,
+            server_stream_make_get_handler(),
+            server_stream_make_lookup_handler(),
+            server_stream_make_delete_handler());
+        if (!managed) {
+            ctx_http.get("/models/sse", ex_wrapper(sse.make_handler([&sse_stopping]() {
+                return sse_stopping.load(std::memory_order_relaxed);
+            })));
+        }
+
+        if (!server_setup_features(ctx_http, params, mcp_mgr, tools, SERVER_ROLE_INSTANCE)) {
+            return 1;
+        }
     }
 
-    server_register_routes(ctx_http, routes);
-    server_register_stream_routes(ctx_http,
-        server_stream_make_get_handler(),
-        server_stream_make_lookup_handler(),
-        server_stream_make_delete_handler());
-    if (!managed) {
-        ctx_http.get("/models/sse", ex_wrapper(sse.make_handler([&sse_stopping]() {
-            return sse_stopping.load(std::memory_order_relaxed);
-        })));
-    }
-
-    if (!server_setup_features(ctx_http, params, mcp_mgr, tools, SERVER_ROLE_INSTANCE)) {
-        return 1;
-    }
+    std::unique_ptr<server_ipc_context> ipc;
 
     // setup clean up function, to be called before exit
-    auto clean_up = [&ctx_http, &ctx_server, &mcp_mgr, &sse_stopping]() {
+    auto clean_up = [&ctx_http, &ctx_server, &mcp_mgr, &sse_stopping, &ipc, ipc_mode]() {
         SRV_INF("%s: cleaning up before exit...\n", __func__);
         // stop the session GC first, it finalizes live sessions and wakes pending readers
         server_stream_session_manager_stop();
         sse_stopping.store(true); // disconnect the SSE clients
-        ctx_http.stop();
+        if (ipc) {
+            ipc->stop();
+        }
+        if (!ipc_mode) {
+            ctx_http.stop();
+        }
         ctx_server.terminate();
+        if (ipc) {
+            ipc->join();
+        }
         mcp_mgr.shutdown();
         llama_backend_free();
     };
 
-    // start the HTTP server before downloading and loading the model to be able to serve /health and /models/sse requests
-    if (!ctx_http.start()) {
+    // Standalone mode starts HTTP before model loading for health/download status.
+    if (!ipc_mode && !ctx_http.start()) {
         clean_up();
         SRV_ERR("%s", "exiting due to HTTP server error\n");
         return 1;
@@ -736,7 +784,9 @@ static int server_run_instance(common_params & params, server_role & role, commo
             notify("download_failed");
             notify_status(SERVER_MODEL_STATUS_UNLOADED, {{"exit_code", 1}});
             clean_up();
-            ctx_http.join();
+            if (!ipc_mode) {
+                ctx_http.join();
+            }
             return 1;
         }
     }
@@ -760,13 +810,24 @@ static int server_run_instance(common_params & params, server_role & role, commo
     if (!ctx_server.load_model(params)) {
         notify_status(SERVER_MODEL_STATUS_UNLOADED, {{"exit_code", 1}});
         clean_up();
-        ctx_http.join();
+        if (!ipc_mode) {
+            ctx_http.join();
+        }
         SRV_ERR("%s", "exiting due to model loading error\n");
         return 1;
     }
 
     routes.update_meta(ctx_server);
-    ctx_http.is_ready.store(true);
+    if (ipc_mode) {
+        ipc = std::make_unique<server_ipc_context>(ipc_fd, routes, ctx_server);
+        if (!ipc->start()) {
+            SRV_ERR("%s", "failed to start betterVRAMd private worker IPC\n");
+            clean_up();
+            return 1;
+        }
+    } else {
+        ctx_http.is_ready.store(true);
+    }
 
     SRV_INF("%s", "model loaded\n");
 
@@ -796,7 +857,7 @@ static int server_run_instance(common_params & params, server_role & role, commo
     }
 
     server_connect connect_proc;
-    if (!server_on_listening(ctx_http, params, connect_proc)) {
+    if (!ipc_mode && !server_on_listening(ctx_http, params, connect_proc)) {
         ctx_http.stop();
         ctx_http.join();
         clean_up();
@@ -814,11 +875,28 @@ static int server_run_instance(common_params & params, server_role & role, commo
         role.notify_to_router(server_state_to_str(SERVER_STATE_READY), info);
     }
 
-    // this call blocks the main thread until queue_tasks.terminate() is called
-    ctx_server.start_loop();
+    // The callback runs after the queue is marked running and its worker
+    // thread exists, so the parent cannot race a command against loop startup.
+    bool ipc_ready = !ipc_mode;
+    ctx_server.start_loop([&]() {
+        if (ipc_mode) {
+            ipc_ready = ipc && ipc->announce_ready();
+            if (!ipc_ready) {
+                ctx_server.terminate();
+            }
+        }
+    });
+
+    if (ipc_mode && !ipc_ready) {
+        SRV_ERR("%s", "failed to announce betterVRAMd worker readiness\n");
+        clean_up();
+        return 1;
+    }
 
     clean_up();
-    ctx_http.join();
+    if (!ipc_mode) {
+        ctx_http.join();
+    }
     if (monitor_thread.joinable()) {
         monitor_thread.join();
     }

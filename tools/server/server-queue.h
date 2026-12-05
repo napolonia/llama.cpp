@@ -115,7 +115,7 @@ public:
      * - Call callback_sleeping_state(false)
      * - Exit sleeping state
      */
-    void start_loop(int64_t idle_sleep_ms = -1);
+    void start_loop(int64_t idle_sleep_ms = -1, std::function<void()> on_started = {});
 
     // while waiting for work() to finish, run process_new_tasks on the worker thread
     // returns once work() is done (may throw exceptions)

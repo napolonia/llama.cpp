@@ -5358,9 +5358,9 @@ bool server_context::load_model(common_params & params) {
     return impl->load_model(params);
 }
 
-void server_context::start_loop() {
+void server_context::start_loop(std::function<void()> on_started) {
     auto & params = impl->params_base;
-    impl->queue_tasks.start_loop(params.sleep_idle_seconds * 1000);
+    impl->queue_tasks.start_loop(params.sleep_idle_seconds * 1000, std::move(on_started));
 }
 
 void server_context::terminate() {
@@ -5927,7 +5927,7 @@ void server_routes::init_routes() {
     };
 
     this->post_model_sleep = [this](const server_http_req &) {
-        SRV_INF("%s", "HTTP POST /internal/sleep received\n");
+        SRV_INF("%s", "SLEEP 2.0 command received\n");
         auto res = create_response(true);
         if (!ctx_server.sleep_model()) {
             res->error({
@@ -5942,7 +5942,7 @@ void server_routes::init_routes() {
     };
 
     this->post_model_wake = [this](const server_http_req &) {
-        SRV_INF("%s", "HTTP POST /internal/wake received\n");
+        SRV_INF("%s", "WAKE command received\n");
         auto res = create_response(true);
         if (!ctx_server.wake_model()) {
             res->error({

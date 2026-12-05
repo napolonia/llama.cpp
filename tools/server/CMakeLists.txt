@@ -50,6 +50,8 @@ add_library(${TARGET}
     server-connect.h
     server-http.cpp
     server-http.h
+    server-ipc.cpp
+    server-ipc.h
     server-models.cpp
     server-models.h
     server-models-sched.cpp

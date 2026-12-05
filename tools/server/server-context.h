@@ -73,7 +73,7 @@ struct server_context {
     bool load_model(common_params & params);
 
     // this function will block main thread until termination
-    void start_loop();
+    void start_loop(std::function<void()> on_started = {});
 
     // terminate main loop (will unblock start_loop), readers waiting for a result get an error
     void terminate();
