@@ -354,6 +354,7 @@ static void test_thinking_capability_detection() {
 {%- for message in messages -%}
 {{- '<|im_start|>' + message.role + '\n' + message.content + '<|im_end|>\n' }}
 {%- endfor -%}
+{{- '<|im_start|>assistant\n<think>prior thought</think>\n' }}
 {%- if add_generation_prompt -%}
     {%- if enable_thinking is defined and enable_thinking is false -%}
         {{- '<|im_start|>assistant\n<think>\n\n</think>\n\n' }}
