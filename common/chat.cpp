@@ -1126,7 +1126,7 @@ common_chat_templates_ptr common_chat_templates_init(const struct llama_model * 
     try {
         tmpls->supports_reasoning_channel = common_chat_templates_support_enable_thinking(tmpls.get());
     } catch (const std::exception & e) {
-        LOG_WRN("%s: could not determine reasoning-channel support: %s\\n", __func__, e.what());
+        LOG_WRN("%s: could not determine reasoning-channel support: %s\n", __func__, e.what());
         tmpls->supports_reasoning_channel = false;
     }
     tmpls->supports_thinking_toggle = tmpls->supports_reasoning_channel
