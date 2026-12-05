@@ -65,8 +65,16 @@ int llama_fit_params(int argc, char ** argv) {
         return 1;
     }
 
-    if (!params.fit_params_print && !params.mmproj.path.empty()) {
+    const bool has_mmproj =
+            !params.mmproj.path.empty() || !params.mmproj.url.empty();
+    if (!params.fit_params_print && has_mmproj) {
         LOG_ERR("%s: --mmproj is supported only with --fit-print on; normal fit mode does not account for projector memory\n",
+                __func__);
+        return 1;
+    }
+    if (params.fit_params_print && params.mmproj.path.empty() &&
+            !params.mmproj.url.empty()) {
+        LOG_ERR("%s: estimate-only projector reporting requires a local --mmproj file path\n",
                 __func__);
         return 1;
     }
