@@ -75,3 +75,10 @@ This is the condensed history of the custom llama.cpp work for betterVRAMd. Curr
 - Added a private worker IPC `props` command that serves the same metadata while the worker is sleeping; capability inspection does not wake the model or allocate inference resources.
 - Added automated chat-template capability cases for switchable, fixed-mode, and non-reasoning templates. Tests are authored but not executed.
 - betterVRAMd has not yet consumed these fields; request propagation, streaming channel preservation, UI, and history integration remain next.
+
+## 2026-12-05 — Source review of optional CUDA pool VMM isolation
+
+- Rechecked the CUDA pool selection path: GGML_CUDA_NO_POOL_VMM excludes only the ordinary temporary VMM pool implementation and selects the legacy temporary allocator.
+- Model-weight VMM remains independently controlled by GGML_USE_VMM and the separate ggml-cuda-vmm implementation. GGML_CUDA_NO_POOL_VMM does not disable model-weight SLEEP/WAKE.
+- Confirmed the top-level CMake option descriptions and compile definitions keep GGML_CUDA_NO_POOL_VMM separate from GGML_CUDA_NO_VMM. The CUDA VMM fault-test target remains enabled when model-weight VMM is enabled.
+- No source change was necessary after review. The complete llama-server build and CUDA runtime acceptance remain scheduled for local validation.
