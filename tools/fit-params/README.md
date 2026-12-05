@@ -60,7 +60,7 @@ Use `--fit-print on` to request the no-allocation memory breakdown. When a
 projector is configured, pass `--mmproj /path/to/mmproj.gguf` as well:
 
 ```bash
-./build/bin/llama-fit-params --model /path/to/model.gguf \\
+./build/bin/llama-fit-params --model /path/to/model.gguf \
     --mmproj /path/to/mmproj.gguf --fit-print on
 ```
 
