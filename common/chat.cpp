@@ -320,6 +320,8 @@ struct common_chat_templates {
     std::unique_ptr<common_chat_template> template_tool_use;
     std::unique_ptr<common_chat_template> template_tts;  // the prompt of a text to speak
     std::shared_ptr<common_tts_dicts> tts_dicts;         // dictionaries of the model for tts_dict(), by name
+    bool supports_reasoning_channel = false;
+    bool supports_thinking_toggle = false;
 };
 
 bool common_chat_tool_choice::allows(const std::string & name) const {
@@ -399,6 +401,39 @@ bool common_chat_templates_support_enable_thinking(const common_chat_templates *
 
     auto params = common_chat_templates_apply(chat_templates, inputs);
     return params.supports_thinking;
+}
+
+bool common_chat_templates_support_thinking_toggle(const common_chat_templates * chat_templates) {
+    if (chat_templates == nullptr) {
+        return false;
+    }
+
+    try {
+        common_chat_templates_inputs inputs;
+        inputs.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
+        common_chat_msg msg;
+        msg.role    = "user";
+        msg.content = "test";
+        inputs.messages = { msg };
+        inputs.add_generation_prompt = true;
+        inputs.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
+
+        inputs.enable_thinking = true;
+        const auto thinking = common_chat_templates_apply(chat_templates, inputs);
+        if (!thinking.supports_thinking) {
+            return false;
+        }
+
+        inputs.enable_thinking = false;
+        const auto non_thinking = common_chat_templates_apply(chat_templates, inputs);
+
+        // A toggle is meaningful only if it changes the actual rendered prompt.
+        return thinking.prompt.str() != non_thinking.prompt.str();
+    } catch (const std::exception &) {
+        // Capability discovery must fail closed for templates that cannot be
+        // safely rendered in both modes.
+        return false;
+    }
 }
 
 std::vector<common_chat_msg> common_chat_msgs_parse_oaicompat(const json & messages) {
@@ -1088,6 +1123,10 @@ common_chat_templates_ptr common_chat_templates_init(const struct llama_model * 
             LOG_ERR("%s: failed to parse tool use chat template (ignoring it): %s\n", __func__, e.what());
         }
     }
+    tmpls->supports_reasoning_channel = common_chat_templates_support_enable_thinking(tmpls.get());
+    tmpls->supports_thinking_toggle = tmpls->supports_reasoning_channel
+        && common_chat_templates_support_thinking_toggle(tmpls.get());
+
     // task templates of the model, kept with a chat template override
     if (model) {
         if (const char * src = llama_model_chat_template(model, "tts")) {
@@ -2099,5 +2138,7 @@ common_json common_chat_templates_get_caps(const common_chat_templates * chat_te
     common_json result = caps.to_map();
     result["reasoning_effort_levels"] = caps.reasoning_effort_levels;
     result["reasoning_effort_rejected"] = caps.reasoning_effort_rejected;
+    result["supports_reasoning_channel"] = chat_templates->supports_reasoning_channel;
+    result["supports_thinking_toggle"] = chat_templates->supports_thinking_toggle;
     return result;
 }
