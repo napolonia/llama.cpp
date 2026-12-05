@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -33,11 +32,7 @@ json ipc_error(const std::string & code, const std::string & message) {
 }
 
 bool valid_request_id(const json & value) {
-    if (value.is_number_unsigned()) {
-        return value.get<uint64_t>() > 0
-            && value.get<uint64_t>() <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
-    }
-    return value.is_number_integer() && value.get<int64_t>() > 0;
+    return value.is_number_integer() && value.get<long long>() > 0;
 }
 }
 
@@ -203,20 +198,20 @@ bool server_ipc_context::read_frame(json & message) {
         return false;
     }
 
-    message = json::parse(body, nullptr, false);
+    message = json::parse_no_throw(body);
     return !message.is_discarded() && message.is_object();
 }
 
 bool server_ipc_context::write_frame(const json & message) {
     std::string body;
     try {
-        body = message.dump(-1, ' ', false, json::error_handler_t::replace);
+        body = message.dump_safe();
     } catch (const std::exception & e) {
         SRV_ERR("failed to serialize betterVRAMd IPC message: %s\n", e.what());
         return false;
     }
     if (body.empty() || body.size() > IPC_MAX_FRAME_BYTES) {
-        SRV_ERR("betterVRAMd IPC response exceeds the maximum frame size\n");
+        SRV_ERR("%s", "betterVRAMd IPC response exceeds the maximum frame size\n");
         return false;
     }
 
@@ -361,7 +356,7 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
         return false;
     }
 
-    const json body_json = json::parse(body, nullptr, false);
+    const json body_json = json::parse_no_throw(body);
     if (body_json.is_discarded() || !body_json.is_object()) {
         response = ipc_error("invalid_worker_response", "Worker handler returned an invalid JSON response.");
         response["id"] = request_id;
