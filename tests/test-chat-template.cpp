@@ -352,13 +352,13 @@ static common_chat_msg simple_msg(const std::string & role, const std::string & 
 static void test_thinking_capability_detection() {
     const std::string toggle_template = R"(
 {%- for message in messages -%}
-{{- '<|im_start|>' + message.role + '\\n' + message.content + '<|im_end|>\\n' }}
+{{- '<|im_start|>' + message.role + '\n' + message.content + '<|im_end|>\n' }}
 {%- endfor -%}
 {%- if add_generation_prompt -%}
     {%- if enable_thinking is defined and enable_thinking is false -%}
-        {{- '<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n' }}
+        {{- '<|im_start|>assistant\n<think>\n\n</think>\n\n' }}
     {%- else -%}
-        {{- '<|im_start|>assistant\\n<think>\\n' }}
+        {{- '<|im_start|>assistant\n<think>\n' }}
     {%- endif -%}
 {%- endif -%}
 )";
@@ -369,10 +369,10 @@ static void test_thinking_capability_detection() {
 
     const std::string fixed_template = R"(
 {%- for message in messages -%}
-{{- '<|im_start|>' + message.role + '\\n' + message.content + '<|im_end|>\\n' }}
+{{- '<|im_start|>' + message.role + '\n' + message.content + '<|im_end|>\n' }}
 {%- endfor -%}
 {%- if add_generation_prompt -%}
-    {{- '<|im_start|>assistant\\n<think>\\n' }}
+    {{- '<|im_start|>assistant\n<think>\n' }}
 {%- endif -%}
 )";
     auto fixed_templates = common_chat_templates_init(nullptr, fixed_template);
@@ -382,10 +382,10 @@ static void test_thinking_capability_detection() {
 
     const std::string plain_template = R"(
 {%- for message in messages -%}
-{{- '<|im_start|>' + message.role + '\\n' + message.content + '<|im_end|>\\n' }}
+{{- '<|im_start|>' + message.role + '\n' + message.content + '<|im_end|>\n' }}
 {%- endfor -%}
 {%- if add_generation_prompt -%}
-    {{- '<|im_start|>assistant\\n' }}
+    {{- '<|im_start|>assistant\n' }}
 {%- endif -%}
 )";
     auto plain_templates = common_chat_templates_init(nullptr, plain_template);
