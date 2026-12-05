@@ -860,7 +860,7 @@ std::unique_ptr<ggml_cuda_pool> ggml_backend_cuda_context::new_pool_for_device(g
     if (ggml_cuda_pool_debug_enabled()) {
         return std::unique_ptr<ggml_cuda_pool>(new ggml_cuda_pool_debug(device));
     }
-#if defined(GGML_USE_VMM)
+#if defined(GGML_USE_VMM) && !defined(GGML_CUDA_NO_POOL_VMM)
     if (ggml_cuda_info().devices[device].vmm) {
         return std::unique_ptr<ggml_cuda_pool>(new ggml_cuda_pool_vmm(device));
     }
