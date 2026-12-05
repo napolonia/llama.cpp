@@ -12,7 +12,6 @@
 #pragma warning(disable: 4244 4267) // possible loss of data
 #endif
 
-
 // Print the multimodal projector's no-allocation backend memory estimate.
 // Rows are tagged so consumers can distinguish projector allocations from
 // the main model rows emitted by common_fit_print().
@@ -123,7 +122,7 @@ int llama_fit_params(int argc, char ** argv) {
         }
         printf("%s\n", any_tbo ? "\"" : "");
     } else {
-        LOG_INF("%s: printing estimated memory in MiB to stdout (device, model, context, compute) ...\n", __func__);
+        LOG_INF("%s: printing estimated memory in MiB to stdout (main-model breakdown and optional MMProj totals) ...\n", __func__);
         common_log_flush(common_log_main());
 
         common_fit_print(params.model.get_paths(), &mparams, &cparams);
