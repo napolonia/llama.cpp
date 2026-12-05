@@ -2,7 +2,7 @@
 
 **Snapshot:** 2026-12-05  
 **Branch:** bettervramd-vmm  
-**Remote HEAD:** bbf374e1cf2be8db667c0512169a7010a30b56b3
+**Source baseline reviewed:** bbf374e1cf2be8db667c0512169a7010a30b56b3
 
 ## Implementation status
 
