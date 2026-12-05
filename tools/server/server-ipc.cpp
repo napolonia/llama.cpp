@@ -307,6 +307,14 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
         }
         handler = routes.post_completions;
         path = "/completion";
+    } else if (command == "chat_completion") {
+        if (payload.contains("stream") && !payload["stream"].is_boolean()) {
+            response = ipc_error("invalid_payload", "Chat completion 'stream' must be a boolean.");
+            response["id"] = request_id;
+            return true;
+        }
+        handler = routes.post_chat_completions;
+        path = "/v1/chat/completions";
     } else if (command == "apply_template") {
         handler = routes.post_apply_template;
         path = "/apply-template";
@@ -331,7 +339,7 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
         return true;
     }
 
-    const bool is_completion = command == "completion";
+    const bool is_completion = command == "completion" || command == "chat_completion";
     const uint64_t active_request_id = request_id.get<uint64_t>();
     std::function<bool()> should_stop = [this, is_completion, active_request_id]() {
         return stopping.load() || peer_closed()
