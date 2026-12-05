@@ -4,12 +4,50 @@
 #include "common.h"
 #include "fit.h"
 #include "log.h"
+#include "mtmd.h"
 
 #include <cinttypes>
 
 #if defined(_MSC_VER)
 #pragma warning(disable: 4244 4267) // possible loss of data
 #endif
+
+
+// Print the multimodal projector's no-allocation backend memory estimate.
+// Rows are tagged so consumers can distinguish projector allocations from
+// the main model rows emitted by common_fit_print().
+static void print_mmproj_memory(const common_params & params) {
+    if (params.mmproj.path.empty()) {
+        return;
+    }
+
+    mtmd_context_params mmproj_params = mtmd_context_params_default();
+    mmproj_params.use_gpu          = params.mmproj_use_gpu;
+    mmproj_params.device           = params.mmproj_device;
+    mmproj_params.print_timings    = false;
+    mmproj_params.n_threads        = params.cpuparams.n_threads;
+    mmproj_params.flash_attn_type  = params.flash_attn_type;
+    mmproj_params.warmup           = params.warmup;
+    mmproj_params.image_min_tokens = params.image_min_tokens;
+    mmproj_params.image_max_tokens = params.image_max_tokens;
+    mmproj_params.batch_max_tokens = params.mtmd_batch_max_tokens;
+
+    const mtmd_memory_usage usage = mtmd_get_memory_usage(
+            params.mmproj.path.c_str(), mmproj_params);
+    if (usage.backend_mem_usage.empty()) {
+        LOG_WRN("%s: could not estimate memory for mmproj '%s'; projector rows are omitted\n",
+                __func__, params.mmproj.path.c_str());
+        return;
+    }
+
+    for (const auto & [device, size] : usage.backend_mem_usage) {
+        const char * device_name =
+                ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU
+                ? "Host"
+                : ggml_backend_dev_name(device);
+        printf("MMProj %s %zu 0 0\n", device_name, size / 1024 / 1024);
+    }
+}
 
 // satisfies -Wmissing-declarations
 int llama_fit_params(int argc, char ** argv);
@@ -20,6 +58,12 @@ int llama_fit_params(int argc, char ** argv) {
     common_init();
 
     if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_FIT_PARAMS)) {
+        return 1;
+    }
+
+    if (!params.fit_params_print && !params.mmproj.path.empty()) {
+        LOG_ERR("%s: --mmproj is supported only with --fit-print on; normal fit mode does not account for projector memory\n",
+                __func__);
         return 1;
     }
 
@@ -71,6 +115,7 @@ int llama_fit_params(int argc, char ** argv) {
         common_log_flush(common_log_main());
 
         common_fit_print(params.model.get_paths(), &mparams, &cparams);
+        print_mmproj_memory(params);
     }
 
     return 0;
