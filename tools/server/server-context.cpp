@@ -1172,34 +1172,41 @@ private:
 
     int64_t t_last_load_progress_ms = 0;
 
+    // MTMD references the main text model and owns its own projector models,
+    // backend scheduler and compute buffers. Release it before the main model.
+    // Slots must already be quiesced/destroyed by the caller.
+    void release_multimodal_context() {
+        if (mctx) {
+            mtmd_free(mctx);
+            mctx = nullptr;
+        }
+
+        mtmd_cap = {};
+        asr_prompt.clear();
+    }
+
     void destroy() {
+        release_multimodal_context();
+
         spec.reset();
         spec_init.reset();
 
         ctx_dft   = nullptr;
         model_dft = nullptr;
 
-        llama_init.reset();
-
         ctx_tgt = nullptr;
         model_tgt = nullptr;
 
-        mtmd_free(mctx);
-        mctx = nullptr;
+        llama_init.reset();
 
         model_asleep = false;
         model_lifecycle_failed = false;
     }
 
     std::string model_sleep_unavailable_reason() const {
-        // MTMD currently owns non-VMM projector weights, backend scheduler/compute
-        // buffers, and audio stream/generation state. Some audio projectors also
-        // own independent llama_model instances. Keep mmproj configurations on
-        // full worker unload/reload until MTMD has a coordinated VMM lifecycle.
         if (!llama_init) return "model initializer is unavailable";
         if (!ctx_tgt) return "inference context is unavailable";
         if (!model_tgt) return "model is unavailable";
-        if (!params_base.mmproj.path.empty()) return "multimodal projector is configured";
         if (params_base.speculative.has_dft()) return "draft speculative decoding is configured";
         if (std::any_of(params_base.speculative.types.begin(), params_base.speculative.types.end(), [](common_speculative_type type) {
                 return type != COMMON_SPECULATIVE_TYPE_NONE;
@@ -1263,6 +1270,11 @@ private:
         batch.clear();
         batch.view = common_batch();
         prompt_cache.reset();
+
+        // The MTMD context owns projector weights, auxiliary model instances,
+        // backend schedulers and compute buffers. Destroy it as part of the
+        // same logical model sleep before releasing the main text context.
+        release_multimodal_context();
 
         if (!llama_init->free_context()) {
             SRV_ERR("%s", "SLEEP 2.0 failed at context release\n");
