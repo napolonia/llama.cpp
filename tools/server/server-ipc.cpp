@@ -321,6 +321,10 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     } else if (command == "tokenize") {
         handler = routes.post_tokenize;
         path = "/tokenize";
+    } else if (command == "props") {
+        // Model/template capabilities are available even while the worker sleeps.
+        handler = routes.get_props;
+        path = "/props";
     } else if (command == "sleep") {
         handler = routes.post_model_sleep;
         path = "/internal/sleep";
