@@ -1172,9 +1172,25 @@ private:
 
     int64_t t_last_load_progress_ms = 0;
 
+    // Destroy slot-local state while both the llama context and MTMD context
+    // are still valid. This also releases batches, TTS state, audio streams
+    // and realtime sessions that may retain MTMD references.
+    void clear_slots() {
+        for (auto & slot : slots) {
+            if (ctx_tgt) {
+                slot.prompt_clear();
+                if (slot.callback_on_reset) {
+                    slot.callback_on_reset(slot);
+                }
+                slot.reset();
+            }
+        }
+        slots.clear();
+    }
+
     // MTMD references the main text model and owns its own projector models,
     // backend scheduler and compute buffers. Release it before the main model.
-    // Slots must already be quiesced/destroyed by the caller.
+    // Callers must clear slots first.
     void release_multimodal_context() {
         if (mctx) {
             mtmd_free(mctx);
@@ -1186,6 +1202,10 @@ private:
     }
 
     void destroy() {
+        clear_slots();
+        batch.clear();
+        batch.view = common_batch();
+        prompt_cache.reset();
         release_multimodal_context();
 
         spec.reset();
@@ -1256,15 +1276,9 @@ private:
         }
 
         SRV_INF("%s", "SLEEP 2.0: releasing inference context and dependent server state\n");
-        // Release all context-dependent slot state while ctx_tgt is still valid.
-        for (auto & slot : slots) {
-            slot.prompt_clear();
-            if (slot.callback_on_reset) {
-                slot.callback_on_reset(slot);
-            }
-            slot.reset();
-        }
-        slots.clear();
+        // Release all context-dependent slot state while ctx_tgt and mctx
+        // are still valid.
+        clear_slots();
 
         // KV cache and context-bound batch state are discarded, not preserved.
         batch.clear();
