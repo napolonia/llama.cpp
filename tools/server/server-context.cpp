@@ -1177,7 +1177,10 @@ private:
     // and realtime sessions that may retain MTMD references.
     void clear_slots() {
         for (auto & slot : slots) {
-            if (ctx_tgt) {
+            // load_model() can fail part-way through slot initialization.
+            // Only slots whose own context was assigned have initialized
+            // memory/sampler state that can safely be reset.
+            if (slot.ctx_tgt) {
                 slot.prompt_clear();
                 if (slot.callback_on_reset) {
                     slot.callback_on_reset(slot);
