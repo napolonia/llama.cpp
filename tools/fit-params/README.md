@@ -75,3 +75,6 @@ are not split into model/context/compute because MTMD exposes an aggregate
 per-device total. Supplying `--mmproj` without `--fit-print on` is rejected:
 the normal CLI argument-fitting mode does not yet include projector memory in
 its fit calculation.
+The estimate helper mirrors the worker's projector placement policy: when the
+main model is configured with zero GPU layers, it disables projector GPU
+offload so the projector footprint is reported under `Host`.
