@@ -55,3 +55,14 @@ This is the condensed history of the custom llama.cpp work for betterVRAMd. Curr
 - Added aggregate MMProj per-device totals to llama-fit-params estimate-only output.
 - Added betterVRAMd parsing for combined and projector-only totals, preserving unknown projector output as unavailable rather than zero.
 - Mock tests, a current build, and a controlled estimate-only invocation remain pending.
+
+
+## 2026-12-05 — MMProj estimate validation and CPU placement fix
+
+- Built `llama-fit-params` from the synchronized `bettervramd-vmm` branch with CUDA 12.6 and SM 6.1. The target build succeeded; llama-server was not rebuilt.
+- Ran estimate-only Qwen3.5-4B Q4_K_M + matching BF16 mmproj measurements at 8 GPU layers and at zero GPU layers. The no-allocation path reads model metadata and computes memory estimates; it does not allocate model/projector tensor weights or run inference.
+- The CPU projector path initially hit a null-device assertion because MTMD represents CPU compute with a null backend-device key. Updated fit-params to normalize null and CPU-backed entries to Host and aggregate them into one Host row.
+- Exposed `--kv-unified` / `--no-kv-unified` to the fit-params example so the supplementary estimator can pass the same context setting as the managed worker.
+- Rebuilt the target and verified the Python estimator end-to-end: with 8 GPU layers it reported 867 MiB projector VRAM plus 24 MiB projector Host; with zero GPU layers it reported 867 MiB projector Host and 0 MiB projector VRAM.
+- The zero-layer main-model estimate still reported 1,002 MiB CUDA compute memory, although model weights were all estimated on Host. This distinction is recorded rather than treating zero GPU layers as zero VRAM usage.
+- All 13 `tests/test_llama_estimator.py` tests passed, including missing projector rows remaining unknown rather than zero.

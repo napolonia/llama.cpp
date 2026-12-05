@@ -2,7 +2,7 @@
 
 **Snapshot:** 2026-12-05  
 **Branch:** bettervramd-vmm  
-**Source baseline reviewed:** bbf374e1cf2be8db667c0512169a7010a30b56b3
+**Source baseline reviewed:** 1c6ef85af36af413924164c5108f0b2a2f93589e
 
 ## Implementation status
 
@@ -19,7 +19,7 @@
 | Private IPC worker mode | Implemented and build-verified | Inherited AF_UNIX command/cancellation descriptors; no managed worker HTTP listener. |
 | IPC stream events/cancellation | Implemented | Correlated chunk events; independent request-ID cancellation channel. |
 | GGML_CUDA_NO_POOL_VMM | Source implemented; validation partial | Legacy temporary pool can be selected without disabling custom weight VMM. |
-| MMProj estimate-only reporting | Source implemented | Aggregate MMProj totals printed by backend device in fit-print mode. |
+| MMProj estimate-only reporting | Implemented; build- and estimate-verified | Aggregate MMProj totals printed by backend device in fit-print mode. CPU-backed/null-device compute entries are normalized and combined into one Host row; fit-params accepts the worker-matching --no-kv-unified option. |
 
 ## Verification record
 
@@ -67,10 +67,13 @@ Not accepted:
 
 ### MMProj estimate-only
 
-- Source changes add aggregate MMProj per-device output to llama-fit-params estimate-only mode.
-- Python parsing exposes combined llama.cpp totals and projector-only RAM/VRAM subtotals.
-- Mock tests were authored but their execution is not recorded.
-- A current build of llama-fit-params and a Qwen3.5 + mmproj estimate-only invocation remain pending.
+- `llama-fit-params` built successfully from source baseline `1c6ef85` using the CUDA 12.6 / SM 6.1 build configuration; only the fit-params target was built, not llama-server.
+- A Qwen3.5-4B Q4_K_M + BF16 mmproj estimate-only invocation completed with 8 GPU layers and with zero GPU layers. The Python estimator consumed both outputs successfully.
+- With 8 GPU layers, the estimate reported main-model totals of 1,489 MiB on CUDA0 and 2,226 MiB on Host, plus 867 MiB MMProj on CUDA0 and 24 MiB on Host.
+- With zero GPU layers, model weights were estimated on Host and projector offload was disabled: 867 MiB MMProj on Host and 0 MiB projector VRAM. The main-model estimate still reported 1,002 MiB CUDA compute memory despite zero GPU layers; this is part of the current llama.cpp device/compute behavior and must not be mistaken for GPU-resident model weights.
+- The CPU-only projector estimate initially exposed a null CPU compute-device key; fit-params now maps null/CPU/host-backed entries to Host and aggregates them, avoiding a null-device assertion.
+- The `--no-kv-unified` option is now accepted by fit-params so the helper can match the worker context configuration.
+- The betterVRAMd estimator mock suite passed all 13 tests, including CPU-only projector placement and missing projector rows remaining unknown rather than zero. No server, model weights, or inference were started.
 
 ## Current limitations
 
@@ -78,5 +81,5 @@ Not accepted:
 2. MTMD projector/auxiliary weights are reloaded from disk on wake, not preserved through custom VMM.
 3. GGML_CUDA_NO_POOL_VMM still needs a complete server relink and CUDA validation.
 4. The current WSL GPU-PV/DXG failure must be resolved before further CUDA acceptance attempts.
-5. MMProj estimate-only changes need mock/build/command validation.
+5. The supplementary MMProj estimate is build- and estimate-verified; its no-allocation results remain estimates and do not replace runtime accounting.
 6. The retained sleep path remains restricted for configurations whose auxiliary state is not safely reconstructed.
