@@ -36,8 +36,8 @@ bool valid_request_id(const json & value) {
 }
 }
 
-server_ipc_context::server_ipc_context(int fd_, server_routes & routes_, server_context & ctx_server_)
-    : fd(fd_), routes(routes_), ctx_server(ctx_server_) {
+server_ipc_context::server_ipc_context(int fd_, int cancel_fd_, server_routes & routes_, server_context & ctx_server_)
+    : fd(fd_), cancel_fd(cancel_fd_), routes(routes_), ctx_server(ctx_server_) {
 }
 
 server_ipc_context::~server_ipc_context() {
@@ -50,7 +50,7 @@ bool server_ipc_context::start() {
     SRV_ERR("%s", "betterVRAMd inherited-descriptor IPC is only supported on POSIX platforms\n");
     return false;
 #else
-    if (fd < 0 || started) {
+    if (fd < 0 || cancel_fd < 0 || started) {
         return false;
     }
 
@@ -66,9 +66,25 @@ bool server_ipc_context::start() {
         return false;
     }
 
+    sockaddr_storage cancel_address = {};
+    socklen_t cancel_address_len = sizeof(cancel_address);
+    int cancel_socket_type = 0;
+    socklen_t cancel_socket_type_len = sizeof(cancel_socket_type);
+    if (getsockname(cancel_fd, reinterpret_cast<sockaddr *>(&cancel_address), &cancel_address_len) != 0
+            || cancel_address.ss_family != AF_UNIX
+            || getsockopt(cancel_fd, SOL_SOCKET, SO_TYPE, &cancel_socket_type, &cancel_socket_type_len) != 0
+            || cancel_socket_type != SOCK_STREAM) {
+        SRV_ERR("%s", "betterVRAMd cancellation descriptor is not a connected AF_UNIX stream socket\n");
+        return false;
+    }
+
     try {
+        control_thread = std::thread([this]() { run_control(); });
         thread = std::thread([this]() { run(); });
     } catch (const std::exception & e) {
+        stopping.store(true);
+        if (cancel_fd >= 0) { shutdown(cancel_fd, SHUT_RDWR); }
+        if (control_thread.joinable()) { control_thread.join(); }
         SRV_ERR("failed to start betterVRAMd IPC thread: %s\n", e.what());
         return false;
     }
@@ -105,12 +121,13 @@ bool server_ipc_context::announce_ready() {
 }
 
 void server_ipc_context::stop() {
-    if (stopping.exchange(true)) {
-        return;
-    }
+    stopping.store(true);
 #ifndef _WIN32
     if (fd >= 0) {
         shutdown(fd, SHUT_RDWR);
+    }
+    if (cancel_fd >= 0) {
+        shutdown(cancel_fd, SHUT_RDWR);
     }
 #endif
 }
@@ -119,10 +136,17 @@ void server_ipc_context::join() {
     if (thread.joinable()) {
         thread.join();
     }
+    if (control_thread.joinable()) {
+        control_thread.join();
+    }
 #ifndef _WIN32
     if (fd >= 0) {
         close(fd);
         fd = -1;
+    }
+    if (cancel_fd >= 0) {
+        close(cancel_fd);
+        cancel_fd = -1;
     }
 #endif
 }
@@ -308,8 +332,11 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
         return true;
     }
 
-    std::function<bool()> should_stop = [this]() {
-        return stopping.load() || peer_closed();
+    const bool is_completion = command == "completion";
+    const uint64_t active_request_id = request_id.get<uint64_t>();
+    std::function<bool()> should_stop = [this, is_completion, active_request_id]() {
+        return stopping.load() || peer_closed()
+            || (is_completion && cancel_request_id.load() == active_request_id);
     };
     server_http_req http_request {
         {},
@@ -352,7 +379,16 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     http_response->on_complete();
     http_response.reset();
 
-    if (should_stop()) {
+    uint64_t expected_cancel_id = active_request_id;
+    const bool was_cancelled = is_completion
+        && cancel_request_id.compare_exchange_strong(expected_cancel_id, 0);
+    if (was_cancelled) {
+        response = ipc_error("cancelled", "Inference request was cancelled.");
+        response["id"] = request_id;
+        return true;
+    }
+
+    if (stopping.load() || peer_closed()) {
         return false;
     }
 
@@ -397,6 +433,43 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     return true;
 }
 
+void server_ipc_context::run_control() {
+#ifndef _WIN32
+    while (!stopping.load()) {
+        uint8_t encoded_id[8] = {};
+        size_t offset = 0;
+        while (offset < sizeof(encoded_id)) {
+            const ssize_t count = recv(cancel_fd, encoded_id + offset, sizeof(encoded_id) - offset, 0);
+            if (count == 0) {
+                stopping.store(true);
+                if (fd >= 0) { shutdown(fd, SHUT_RDWR); }
+                return;
+            }
+            if (count < 0) {
+                if (errno == EINTR) { continue; }
+                if (!stopping.load()) {
+                    stopping.store(true);
+                    if (fd >= 0) { shutdown(fd, SHUT_RDWR); }
+                }
+                return;
+            }
+            offset += static_cast<size_t>(count);
+        }
+        uint64_t request_id = 0;
+        for (uint8_t byte : encoded_id) {
+            request_id = (request_id << 8) | byte;
+        }
+        if (request_id == 0) {
+            SRV_WRN("%s", "ignoring invalid zero request ID on cancellation channel\n");
+            continue;
+        }
+        cancel_request_id.store(request_id);
+        SRV_INF("betterVRAMd requested cancellation for inference request %llu\n",
+                static_cast<unsigned long long>(request_id));
+    }
+#endif
+}
+
 void server_ipc_context::run() {
 #ifndef _WIN32
     while (!stopping.load()) {
@@ -415,6 +488,11 @@ void server_ipc_context::run() {
     }
 #endif
     stopping.store(true);
+#ifndef _WIN32
+    if (cancel_fd >= 0) {
+        shutdown(cancel_fd, SHUT_RDWR);
+    }
+#endif
     if (ready_announced.load()) {
         ctx_server.terminate();
     }

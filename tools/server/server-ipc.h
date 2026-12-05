@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <thread>
+#include <cstdint>
 
 struct server_context;
 struct server_routes;
@@ -13,7 +14,7 @@ struct server_routes;
 // This is deliberately separate from server_http_context and exposes no listener.
 class server_ipc_context {
 public:
-    server_ipc_context(int fd, server_routes & routes, server_context & ctx_server);
+    server_ipc_context(int fd, int cancel_fd, server_routes & routes, server_context & ctx_server);
     ~server_ipc_context();
 
     server_ipc_context(const server_ipc_context &) = delete;
@@ -32,12 +33,16 @@ private:
     bool dispatch(const json & request, json & response);
     bool peer_closed() const;
     void run();
+    void run_control();
 
     int fd;
+    int cancel_fd;
     server_routes & routes;
     server_context & ctx_server;
     std::atomic<bool> stopping = false;
     std::thread thread;
+    std::thread control_thread;
+    std::atomic<uint64_t> cancel_request_id = 0;
     bool started = false;
     std::atomic<bool> ready_announced = false;
 };

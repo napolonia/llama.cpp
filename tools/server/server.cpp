@@ -651,10 +651,10 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
 // instance
 //
 
-// betterVRAMd passes one connected AF_UNIX socket descriptor to its owned
-// worker. Absence of the variable preserves the normal standalone HTTP server.
-static int server_ipc_fd_from_env() {
-    const char * raw = std::getenv("VRAMD_CONTROL_FD");
+// betterVRAMd passes separate command and cancellation AF_UNIX descriptors to
+// its owned worker. Absence of the variables preserves standalone HTTP mode.
+static int server_ipc_fd_from_env(const char * variable) {
+    const char * raw = std::getenv(variable);
     if (raw == nullptr) {
         return -1;
     }
@@ -670,9 +670,10 @@ static int server_ipc_fd_from_env() {
 static int server_run_instance(common_params & params, server_role & role, common_models_handler & models_handler, const server_run_opts & opts) {
     // a router child reports its state to the router, a single-model server to its own /models/sse clients
     const bool managed = role.is_managed_by_router();
-    const int ipc_fd = server_ipc_fd_from_env();
-    if (ipc_fd == -2) {
-        SRV_ERR("%s", "VRAMD_CONTROL_FD must contain a valid non-negative file descriptor\n");
+    const int ipc_fd = server_ipc_fd_from_env("VRAMD_CONTROL_FD");
+    const int cancel_fd = server_ipc_fd_from_env("VRAMD_CANCEL_FD");
+    if (ipc_fd == -2 || cancel_fd == -2 || ((ipc_fd >= 0) != (cancel_fd >= 0))) {
+        SRV_ERR("%s", "VRAMD_CONTROL_FD and VRAMD_CANCEL_FD must both contain valid non-negative descriptors\n");
         return 1;
     }
     const bool ipc_mode = ipc_fd >= 0;
@@ -819,7 +820,7 @@ static int server_run_instance(common_params & params, server_role & role, commo
 
     routes.update_meta(ctx_server);
     if (ipc_mode) {
-        ipc = std::make_unique<server_ipc_context>(ipc_fd, routes, ctx_server);
+        ipc = std::make_unique<server_ipc_context>(ipc_fd, cancel_fd, routes, ctx_server);
         if (!ipc->start()) {
             SRV_ERR("%s", "failed to start betterVRAMd private worker IPC\n");
             clean_up();
