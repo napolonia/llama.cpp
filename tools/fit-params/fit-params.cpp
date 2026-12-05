@@ -45,7 +45,7 @@ static void print_mmproj_memory(const common_params & params) {
                 ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU
                 ? "Host"
                 : ggml_backend_dev_name(device);
-        printf("MMProj %s %zu 0 0\n", device_name, size / 1024 / 1024);
+        printf("MMProj %s %zu\n", device_name, size / 1024 / 1024);
     }
 }
 
