@@ -3,7 +3,7 @@
 This directory documents the custom llama.cpp fork work that supports betterVRAMd's retained model SLEEP 2.0 / WAKE lifecycle.
 
 **Current branch:** bettervramd-vmm  
-**Snapshot:** 2026-12-05, source baseline e3255df
+**Snapshot:** 2026-12-05, source baseline 5cdaad1
 
 ## Documents
 
