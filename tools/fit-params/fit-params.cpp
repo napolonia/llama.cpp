@@ -7,6 +7,8 @@
 #include "mtmd.h"
 
 #include <cinttypes>
+#include <map>
+#include <string>
 
 #if defined(_MSC_VER)
 #pragma warning(disable: 4244 4267) // possible loss of data
@@ -39,16 +41,27 @@ static void print_mmproj_memory(const common_params & params) {
         return;
     }
 
+    // MTMD represents the CPU compute backend with a null device pointer,
+    // while CPU-resident model weights may be keyed by the registered CPU
+    // device. Normalize both (and other host-backed devices) to one Host row.
+    std::map<std::string, size_t> totals_by_device;
     for (const auto & [device, size] : usage.backend_mem_usage) {
-        const auto device_type = ggml_backend_dev_type(device);
-        const bool uses_host_memory =
-                device_type == GGML_BACKEND_DEVICE_TYPE_CPU ||
-                device_type == GGML_BACKEND_DEVICE_TYPE_IGPU ||
-                device_type == GGML_BACKEND_DEVICE_TYPE_ACCEL;
-        const char * device_name = uses_host_memory
-                ? "Host"
-                : ggml_backend_dev_name(device);
-        printf("MMProj %s %zu\n", device_name, size / 1024 / 1024);
+        std::string device_name = "Host";
+        if (device != nullptr) {
+            const auto device_type = ggml_backend_dev_type(device);
+            const bool uses_host_memory =
+                    device_type == GGML_BACKEND_DEVICE_TYPE_CPU ||
+                    device_type == GGML_BACKEND_DEVICE_TYPE_IGPU ||
+                    device_type == GGML_BACKEND_DEVICE_TYPE_ACCEL;
+            if (!uses_host_memory) {
+                device_name = ggml_backend_dev_name(device);
+            }
+        }
+        totals_by_device[device_name] += size;
+    }
+
+    for (const auto & [device_name, size] : totals_by_device) {
+        printf("MMProj %s %zu\n", device_name.c_str(), size / 1024 / 1024);
     }
 }
 
