@@ -371,6 +371,7 @@ static void test_thinking_capability_detection() {
 {%- for message in messages -%}
 {{- '<|im_start|>' + message.role + '\n' + message.content + '<|im_end|>\n' }}
 {%- endfor -%}
+{{- '<|im_start|>assistant\n<think>prior thought</think>\n' }}
 {%- if add_generation_prompt -%}
     {{- '<|im_start|>assistant\n<think>\n' }}
 {%- endif -%}
