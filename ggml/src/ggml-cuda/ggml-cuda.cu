@@ -663,7 +663,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
 };
 
 // pool with virtual memory
-#if defined(GGML_USE_VMM)
+#if defined(GGML_USE_VMM) && !defined(GGML_CUDA_NO_POOL_VMM)
 struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
     static const size_t CUDA_POOL_VMM_MAX_SIZE = 1ull << 35; // 32 GB
 
