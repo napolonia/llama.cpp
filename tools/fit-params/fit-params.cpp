@@ -41,8 +41,12 @@ static void print_mmproj_memory(const common_params & params) {
     }
 
     for (const auto & [device, size] : usage.backend_mem_usage) {
-        const char * device_name =
-                ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU
+        const auto device_type = ggml_backend_dev_type(device);
+        const bool uses_host_memory =
+                device_type == GGML_BACKEND_DEVICE_TYPE_CPU ||
+                device_type == GGML_BACKEND_DEVICE_TYPE_IGPU ||
+                device_type == GGML_BACKEND_DEVICE_TYPE_ACCEL;
+        const char * device_name = uses_host_memory
                 ? "Host"
                 : ggml_backend_dev_name(device);
         printf("MMProj %s %zu\n", device_name, size / 1024 / 1024);
