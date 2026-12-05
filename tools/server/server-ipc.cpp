@@ -300,9 +300,8 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     server_http_context::handler_t handler;
     std::string path;
     if (command == "completion") {
-        if (payload.contains("stream")
-                && (!payload["stream"].is_boolean() || payload["stream"].get<bool>())) {
-            response = ipc_error("streaming_unsupported", "Worker IPC protocol v1 supports non-streaming completion only.");
+        if (payload.contains("stream") && !payload["stream"].is_boolean()) {
+            response = ipc_error("invalid_payload", "Completion 'stream' must be a boolean.");
             response["id"] = request_id;
             return true;
         }
@@ -368,9 +367,56 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     }
 
     if (http_response->is_stream()) {
+        if (!is_completion || !payload.value("stream", false)) {
+            http_response->on_complete();
+            response = ipc_error("unexpected_stream", "Only explicitly requested completion streams are supported over worker IPC.");
+            response["id"] = request_id;
+            return true;
+        }
+
+        // Streaming chunks are independent, request-correlated IPC events. The
+        // final ordinary response frame closes the stream and releases the
+        // single-flight channel for the next command.
+        std::string chunk;
+        bool stream_ok = true;
+        do {
+            chunk.clear();
+            const bool has_more = http_response->next(chunk);
+            if (!chunk.empty()) {
+                stream_ok = write_frame({
+                    {"version", IPC_PROTOCOL_VERSION},
+                    {"id", request_id},
+                    {"event", "chunk"},
+                    {"data", chunk},
+                });
+            }
+            if (!stream_ok || !has_more) {
+                break;
+            }
+        } while (true);
+
         http_response->on_complete();
-        response = ipc_error("streaming_unsupported", "Worker IPC protocol v1 does not support streaming responses.");
-        response["id"] = request_id;
+        http_response.reset();
+        if (!stream_ok) {
+            return false;
+        }
+
+        uint64_t expected_cancel_id = active_request_id;
+        const bool was_cancelled = cancel_request_id.compare_exchange_strong(expected_cancel_id, 0);
+        if (was_cancelled) {
+            response = ipc_error("cancelled", "Inference request was cancelled.");
+            response["id"] = request_id;
+            return true;
+        }
+        if (stopping.load() || peer_closed()) {
+            return false;
+        }
+        response = {
+            {"version", IPC_PROTOCOL_VERSION},
+            {"id", request_id},
+            {"ok", true},
+            {"result", {{"streamed", true}}},
+        };
         return true;
     }
 
