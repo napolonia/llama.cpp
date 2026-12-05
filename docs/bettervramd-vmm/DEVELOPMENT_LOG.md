@@ -66,3 +66,12 @@ This is the condensed history of the custom llama.cpp work for betterVRAMd. Curr
 - Rebuilt the target and verified the Python estimator end-to-end: with 8 GPU layers it reported 867 MiB projector VRAM plus 24 MiB projector Host; with zero GPU layers it reported 867 MiB projector Host and 0 MiB projector VRAM.
 - The zero-layer main-model estimate still reported 1,002 MiB CUDA compute memory, although model weights were all estimated on Host. This distinction is recorded rather than treating zero GPU layers as zero VRAM usage.
 - All 13 `tests/test_llama_estimator.py` tests passed, including missing projector rows remaining unknown rather than zero.
+
+## 2026-12-05 — Reasoning capability discovery
+
+- Added separate `supports_reasoning_channel` and `supports_thinking_toggle` fields to llama.cpp chat-template capabilities.
+- Reasoning-channel support uses the template's generated chat parser. Toggle support additionally requires the enabled and disabled template applications to produce different prompts, so a template that ignores `enable_thinking` is not advertised as switchable.
+- Capability values are computed once when the worker initializes its chat templates and exposed through `/props`.
+- Added a private worker IPC `props` command that serves the same metadata while the worker is sleeping; capability inspection does not wake the model or allocate inference resources.
+- Added automated chat-template capability cases for switchable, fixed-mode, and non-reasoning templates. Tests are authored but not executed.
+- betterVRAMd has not yet consumed these fields; request propagation, streaming channel preservation, UI, and history integration remain next.
