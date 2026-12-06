@@ -152,4 +152,4 @@ The custom llama-fit-params path can print the ordinary main-model memory breakd
 
 The MMProj row is an aggregate projector/MTMD footprint; it is not split into model/context/compute columns. The estimate-only helper must mirror the worker's projector placement policy. A missing projector row is unknown, not zero.
 
-This is supplementary diagnostic information. It does not replace betterVRAMd's conservative admission estimate, configured reserves, or runtime allocation checks.
+The server also emits phase-labelled device-wide free/used/total memory samples around MTMD release, main-context release, VMM unmap, main-model/context restoration, and MTMD reconstruction. MTMD teardown/reconstruction durations are logged separately. These are diagnostic snapshots: they cannot attribute exact allocations to MTMD, exclude other processes, or replace allocator-level instrumentation. Compare adjacent phases under controlled GPU activity and treat the deltas as approximate.
