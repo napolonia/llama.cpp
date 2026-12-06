@@ -1315,7 +1315,10 @@ private:
         }
 
         SRV_INF("%s", "SLEEP 2.0: releasing inference context and dependent server state\n");
-        server_log_device_memory_snapshot("sleep-before-mtmd-release");
+        const bool had_mtmd_context = mctx != nullptr;
+        if (had_mtmd_context) {
+            server_log_device_memory_snapshot("sleep-before-mtmd-release");
+        }
         // Release all context-dependent slot state while ctx_tgt and mctx
         // are still valid.
         clear_slots();
@@ -1328,13 +1331,17 @@ private:
         // The MTMD context owns projector weights, auxiliary model instances,
         // backend schedulers and compute buffers. Destroy it as part of the
         // same logical model sleep before releasing the main text context.
-        const int64_t mtmd_release_started_us = ggml_time_us();
-        release_multimodal_context();
-        SRV_INF(
-            "[betterVRAMd-memory] MTMD release completed in %.2f ms\n",
-            (ggml_time_us() - mtmd_release_started_us) / 1000.0
-        );
-        server_log_device_memory_snapshot("sleep-after-mtmd-release");
+        if (had_mtmd_context) {
+            const int64_t mtmd_release_started_us = ggml_time_us();
+            release_multimodal_context();
+            SRV_INF(
+                "[betterVRAMd-memory] MTMD release completed in %.2f ms\n",
+                (ggml_time_us() - mtmd_release_started_us) / 1000.0
+            );
+            server_log_device_memory_snapshot("sleep-after-mtmd-release");
+        } else {
+            release_multimodal_context();
+        }
 
         if (!llama_init->free_context()) {
             SRV_ERR("%s", "SLEEP 2.0 failed at context release\n");
@@ -1690,15 +1697,18 @@ private:
                 mctx ? "completed" : "failed",
                 (ggml_time_us() - mtmd_init_started_us) / 1000.0
             );
+            server_log_device_memory_snapshot(
+                is_resume
+                    ? (mctx ? "wake-after-mtmd-reconstruction"
+                            : "wake-after-mtmd-reconstruction-failed")
+                    : (mctx ? "load-after-mtmd-initialization"
+                            : "load-after-mtmd-initialization-failed")
+            );
             if (mctx == nullptr) {
                 SRV_ERR("failed to load multimodal model, '%s'\n", mmproj_path.c_str());
                 return false;
             }
             SRV_INF("loaded multimodal model, '%s'\n", mmproj_path.c_str());
-            server_log_device_memory_snapshot(
-                is_resume ? "wake-after-mtmd-reconstruction"
-                          : "load-after-mtmd-initialization"
-            );
 
             init_opt.video_params.fps_target = params_base.video_fps;
             init_opt.video_params.timestamp_interval_ms = params_base.video_timestamp_interval_ms;
