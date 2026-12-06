@@ -17,6 +17,7 @@
 #include "common.h"
 #include "fit.h"
 #include "llama.h"
+#include "ggml-backend.h"
 #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
 #include "log.h"
 #include "sampling.h"
@@ -46,6 +47,41 @@
 #endif
 
 constexpr int HTTP_POLLING_SECONDS = 1;
+
+static void server_log_device_memory_snapshot(const char * phase) {
+    // These are device-wide free/total samples, not allocation-level accounting.
+    // Other processes and allocator/runtime pools can affect the observed deltas.
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        ggml_backend_dev_t device = ggml_backend_dev_get(i);
+        const auto type = ggml_backend_dev_type(device);
+        if (type != GGML_BACKEND_DEVICE_TYPE_GPU &&
+            type != GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            continue;
+        }
+
+        size_t free_bytes = 0;
+        size_t total_bytes = 0;
+        ggml_backend_dev_memory(device, &free_bytes, &total_bytes);
+        if (total_bytes == 0) {
+            continue;
+        }
+
+        const size_t used_bytes = total_bytes >= free_bytes
+            ? total_bytes - free_bytes
+            : 0;
+        constexpr double MIB = 1024.0 * 1024.0;
+        SRV_INF(
+            "[betterVRAMd-memory] phase=%s device=%s free=%.2f MiB "
+            "used=%.2f MiB total=%.2f MiB "
+            "(device-wide sample; not allocation-level accounting)\n",
+            phase,
+            ggml_backend_dev_name(device),
+            free_bytes / MIB,
+            used_bytes / MIB,
+            total_bytes / MIB
+        );
+    }
+}
 
 static common_speculative_output_limits server_output_limits(const common_params & params) {
     if (!params.mmproj.path.empty()) {
@@ -1279,6 +1315,7 @@ private:
         }
 
         SRV_INF("%s", "SLEEP 2.0: releasing inference context and dependent server state\n");
+        server_log_device_memory_snapshot("sleep-before-mtmd-release");
         // Release all context-dependent slot state while ctx_tgt and mctx
         // are still valid.
         clear_slots();
@@ -1291,13 +1328,20 @@ private:
         // The MTMD context owns projector weights, auxiliary model instances,
         // backend schedulers and compute buffers. Destroy it as part of the
         // same logical model sleep before releasing the main text context.
+        const int64_t mtmd_release_started_us = ggml_time_us();
         release_multimodal_context();
+        SRV_INF(
+            "[betterVRAMd-memory] MTMD release completed in %.2f ms\n",
+            (ggml_time_us() - mtmd_release_started_us) / 1000.0
+        );
+        server_log_device_memory_snapshot("sleep-after-mtmd-release");
 
         if (!llama_init->free_context()) {
             SRV_ERR("%s", "SLEEP 2.0 failed at context release\n");
             return quarantine();
         }
         ctx_tgt = nullptr;
+        server_log_device_memory_snapshot("sleep-after-main-context-release");
 
         SRV_INF("%s", "SLEEP 2.0: preparing pageable-RAM backups for CUDA VMM weights\n");
         if (!llama_init->prepare_model_sleep()) {
@@ -1310,6 +1354,7 @@ private:
             SRV_ERR("%s", "SLEEP 2.0 failed while committing CUDA VMM weight sleep\n");
             return quarantine();
         }
+        server_log_device_memory_snapshot("sleep-after-main-model-vmm-unmap");
 
         model_asleep = true;
         queue_tasks.set_lifecycle_asleep(true);
@@ -1344,6 +1389,7 @@ private:
             return true;
         }
 
+        server_log_device_memory_snapshot("wake-before-main-model-restore");
         if (!llama_init || !load_model(params_base, true)) {
             SRV_ERR("%s", "WAKE failed while restoring model weights or recreating inference context\n");
             model_lifecycle_failed = true;
@@ -1562,6 +1608,10 @@ private:
         }
 
         vocab = llama_model_get_vocab(model_tgt);
+        server_log_device_memory_snapshot(
+            is_resume ? "wake-after-main-model-and-context-restore"
+                      : "load-after-main-model-and-context-create"
+        );
 
         try {
             decision.init(model_tgt);
@@ -1633,12 +1683,22 @@ private:
                 }
             }
 
+            const int64_t mtmd_init_started_us = ggml_time_us();
             mctx = mtmd_init_from_file(mmproj_path.c_str(), model_tgt, mparams);
+            SRV_INF(
+                "[betterVRAMd-memory] MTMD initialization %s in %.2f ms\n",
+                mctx ? "completed" : "failed",
+                (ggml_time_us() - mtmd_init_started_us) / 1000.0
+            );
             if (mctx == nullptr) {
                 SRV_ERR("failed to load multimodal model, '%s'\n", mmproj_path.c_str());
                 return false;
             }
             SRV_INF("loaded multimodal model, '%s'\n", mmproj_path.c_str());
+            server_log_device_memory_snapshot(
+                is_resume ? "wake-after-mtmd-reconstruction"
+                          : "load-after-mtmd-initialization"
+            );
 
             init_opt.video_params.fps_target = params_base.video_fps;
             init_opt.video_params.timestamp_interval_ms = params_base.video_timestamp_interval_ms;
