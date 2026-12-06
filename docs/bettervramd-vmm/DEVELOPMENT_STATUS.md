@@ -1,8 +1,8 @@
 # Custom VMM development status
 
-**Snapshot:** 2026-12-05  
+**Snapshot:** 2026-12-06  
 **Branch:** bettervramd-vmm  
-**Source baseline reviewed:** 5cdaad1109c8d1400f94365c9f5a22a0bc95715a
+**Source baseline reviewed:** e21f560285c4bcbc40b43afd20372e2d29c43fb4
 
 ## Implementation status
 
@@ -20,7 +20,7 @@
 | IPC stream events/cancellation | Implemented | Correlated chunk events; independent request-ID cancellation channel. |
 | GGML_CUDA_NO_POOL_VMM | Source implemented; validation partial | Legacy temporary pool can be selected without disabling custom weight VMM. |
 | MMProj estimate-only reporting | Implemented; build- and estimate-verified | Aggregate MMProj totals printed by backend device in fit-print mode. CPU-backed/null-device compute entries are normalized and combined into one Host row; fit-params accepts the worker-matching --no-kv-unified option. |
-| Chat-template reasoning capability discovery | Implemented in source; validation pending | `common_chat_templates` computes separate reasoning-channel and per-request thinking-toggle flags; they are serialized in the `chat_template_caps` metadata returned by /props and the private worker IPC props command. Tests are authored but not executed. |
+| Chat-template reasoning capability discovery | Implemented; build-verified; automated tests passed | `common_chat_templates` computes separate reasoning-channel and per-request thinking-toggle flags; they are serialized in `chat_template_caps` returned by /props and private worker IPC props. `test-chat-template` passes switchable, fixed-mode, and non-reasoning cases. Custom CUDA llama-server also builds; live model behavior remains pending. |
 
 ## Verification record
 
@@ -41,6 +41,13 @@ These tests exercise VMM buffer/transaction logic; they do not prove complete mo
 - A Qwen2.5-0.5B text-model smoke test through betterVRAMd exercised private IPC template formatting, tokenization, completion, SLEEP, same-process WAKE, a second completion, another SLEEP, and graceful shutdown.
 - The worker process was retained across sleep/wake. Worker logs confirmed VMM backup/unmap and context reconstruction. Shutdown reaped the process group and GPU memory returned to 0 MiB.
 - No benchmark or stress test was run.
+
+### Chat-template reasoning capability discovery — 2026-12-06
+
+- Rebuilt `test-chat-template` and the complete `llama-server` target from branch `bettervramd-vmm` at `e21f560` with CUDA 12.6 / SM 6.1.
+- `test-chat-template` passed its automated suite, including capability detection for switchable, fixed reasoning-channel, and non-reasoning templates.
+- The synthetic reasoning templates explicitly render the assistant `reasoning_content` field. This is required for the autoparser to observe a separate reasoning channel; the earlier fixture only emitted a static `<think>` marker and did not model the actual message contract.
+- Capability detection and the server build are verified. No model was loaded and no live inference or browser toggle acceptance was performed.
 
 ### Multimodal hardware result
 
@@ -68,7 +75,7 @@ Not accepted:
 
 ### MMProj estimate-only
 
-- `llama-fit-params` built successfully from source baseline `1c6ef85` using the CUDA 12.6 / SM 6.1 build configuration; only the fit-params target was built, not llama-server.
+- `llama-fit-params` built successfully from source baseline `1c6ef85` using CUDA 12.6 / SM 6.1; at that estimate-validation milestone only the fit-params target was built. The complete llama-server target was subsequently built on 2026-12-06.
 - A Qwen3.5-4B Q4_K_M + BF16 mmproj estimate-only invocation completed with 8 GPU layers and with zero GPU layers. The Python estimator consumed both outputs successfully.
 - With 8 GPU layers, the estimate reported main-model totals of 1,489 MiB on CUDA0 and 2,226 MiB on Host, plus 867 MiB MMProj on CUDA0 and 24 MiB on Host.
 - With zero GPU layers, model weights were estimated on Host and projector offload was disabled: 867 MiB MMProj on Host and 0 MiB projector VRAM. The main-model estimate still reported 1,002 MiB CUDA compute memory despite zero GPU layers; this is part of the current llama.cpp device/compute behavior and must not be mistaken for GPU-resident model weights.
@@ -84,4 +91,4 @@ Not accepted:
 4. The current WSL GPU-PV/DXG failure must be resolved before further CUDA acceptance attempts.
 5. The supplementary MMProj estimate is build- and estimate-verified; its no-allocation results remain estimates and do not replace runtime accounting.
 6. The retained sleep path remains restricted for configurations whose auxiliary state is not safely reconstructed.
-7. Chat-template capability discovery is source-implemented but still needs the llama.cpp chat-template test target and a complete server build.
+7. Chat-template capability discovery and the complete CUDA llama-server build are verified; live model/template behavior and browser toggle acceptance remain pending.

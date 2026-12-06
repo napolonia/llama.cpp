@@ -82,3 +82,11 @@ This is the condensed history of the custom llama.cpp work for betterVRAMd. Curr
 - Model-weight VMM remains independently controlled by GGML_USE_VMM and the separate ggml-cuda-vmm implementation. GGML_CUDA_NO_POOL_VMM does not disable model-weight SLEEP/WAKE.
 - Confirmed the top-level CMake option descriptions and compile definitions keep GGML_CUDA_NO_POOL_VMM separate from GGML_CUDA_NO_VMM. The CUDA VMM fault-test target remains enabled when model-weight VMM is enabled.
 - No source change was necessary after review. The complete llama-server build and CUDA runtime acceptance remain scheduled for local validation.
+
+
+## 2026-12-06 — Reasoning capability test and server build validation
+
+- Built the full CUDA `llama-server` target and `test-chat-template` with CUDA 12.6 / SM 6.1 at source baseline `e21f560`.
+- Ran `test-chat-template` successfully. The new cases verify switchable, fixed-mode, and non-reasoning templates.
+- Corrected the synthetic test templates to render `message.reasoning_content` separately from `message.content`. The original fixture only emitted a literal `<think>` marker and therefore did not exercise the parser's actual reasoning-channel detection contract. No production detection logic change was needed.
+- This confirms automated template capability detection and build integration only. Actual model/template behavior and browser toggle acceptance remain pending.

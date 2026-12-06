@@ -352,7 +352,11 @@ static common_chat_msg simple_msg(const std::string & role, const std::string & 
 static void test_thinking_capability_detection() {
     const std::string toggle_template = R"(
 {%- for message in messages -%}
-{{- '<|im_start|>' + message.role + '\n' + message.content + '<|im_end|>\n' }}
+{{- '<|im_start|>' + message.role + '\n' }}
+{%- if message.reasoning_content is string -%}
+{{- '<think>' + message.reasoning_content + '</think>' }}
+{%- endif -%}
+{{- message.content + '<|im_end|>\n' }}
 {%- endfor -%}
 {{- '<|im_start|>assistant\n<think>prior thought</think>\n' }}
 {%- if add_generation_prompt -%}
@@ -370,7 +374,11 @@ static void test_thinking_capability_detection() {
 
     const std::string fixed_template = R"(
 {%- for message in messages -%}
-{{- '<|im_start|>' + message.role + '\n' + message.content + '<|im_end|>\n' }}
+{{- '<|im_start|>' + message.role + '\n' }}
+{%- if message.reasoning_content is string -%}
+{{- '<think>' + message.reasoning_content + '</think>' }}
+{%- endif -%}
+{{- message.content + '<|im_end|>\n' }}
 {%- endfor -%}
 {{- '<|im_start|>assistant\n<think>prior thought</think>\n' }}
 {%- if add_generation_prompt -%}
