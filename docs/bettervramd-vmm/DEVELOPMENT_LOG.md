@@ -74,7 +74,7 @@ This is the condensed history of the custom llama.cpp work for betterVRAMd. Curr
 - Capability values are computed once when the worker initializes its chat templates and exposed through `/props`.
 - Added a private worker IPC `props` command that serves the same metadata while the worker is sleeping; capability inspection does not wake the model or allocate inference resources.
 - Added automated chat-template capability cases for switchable, fixed-mode, and non-reasoning templates. Tests are authored but not executed.
-- betterVRAMd has not yet consumed these fields; request propagation, streaming channel preservation, UI, and history integration remain next.
+- The capability fields are now consumed by betterVRAMd on `vmm-sleep-wake`: the application persists per-model metadata, validates and propagates the per-request mode, preserves reasoning/final deltas through IPC and HTTP streaming, and exposes the capability-gated browser preference and separate history output. See `napolonia/betterVRAMd/docs/ROADMAP.md`, Priority 6. These integrations are source-implemented; the authored test suites and browser/runtime acceptance listed there remain unexecuted.
 
 ## 2026-12-05 — Source review of optional CUDA pool VMM isolation
 
