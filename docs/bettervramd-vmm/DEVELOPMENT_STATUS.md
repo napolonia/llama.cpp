@@ -20,7 +20,7 @@
 | IPC stream events/cancellation | Implemented | Correlated chunk events; independent request-ID cancellation channel. |
 | GGML_CUDA_NO_POOL_VMM | Source implemented; validation partial | Legacy temporary pool can be selected without disabling custom weight VMM. |
 | MMProj estimate-only reporting | Implemented; build- and estimate-verified | Aggregate MMProj totals printed by backend device in fit-print mode. CPU-backed/null-device compute entries are normalized and combined into one Host row; fit-params accepts the worker-matching --no-kv-unified option. |
-| Chat-template reasoning capability discovery | Implemented in source; validation pending | Exposes separate reasoning-channel and real per-request thinking-toggle capability flags in chat_template_caps; cached at template initialization and accessible through /props plus private worker IPC props command. Tests are authored but not executed. |
+| Chat-template reasoning capability discovery | Implemented in source; validation pending | `common_chat_templates` computes separate reasoning-channel and per-request thinking-toggle flags; they are serialized in the `chat_template_caps` metadata returned by /props and the private worker IPC props command. Tests are authored but not executed. |
 
 ## Verification record
 
