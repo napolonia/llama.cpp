@@ -2,7 +2,7 @@
 
 **Snapshot:** 2026-12-06  
 **Branch:** bettervramd-vmm  
-**Source baseline reviewed:** e21f560285c4bcbc40b43afd20372e2d29c43fb4
+**Source baseline reviewed:** a9341bc3c4c47f10eebe9f5540d78ca6147043ce
 
 ## Implementation status
 
@@ -16,10 +16,11 @@
 | Model buffer discovery | Implemented | Recursively selects eligible WEIGHTS buffers; unsupported/mixed GPU placement fails closed. |
 | Context/server reconstruction | Implemented | Context, slots, batch and prompt-cache state are rebuilt before reporting awake. |
 | Multimodal MTMD sleep/wake | Implemented in source | Destroys MTMD state on sleep and reloads from mmproj on wake; not MTMD-native VMM. |
+| Phase-separated MTMD memory diagnostics | Implemented in source; build/runtime validation pending | Device-wide free/used/total VRAM snapshots bracket MTMD release, main-context release, main-model VMM unmap, main-model/context restoration, and MTMD reconstruction. MTMD teardown/reconstruction durations are logged. Samples are approximate device-wide deltas, not allocation-level attribution. |
 | Private IPC worker mode | Implemented and build-verified | Inherited AF_UNIX command/cancellation descriptors; no managed worker HTTP listener. |
 | IPC stream events/cancellation | Implemented | Correlated chunk events; independent request-ID cancellation channel. |
 | GGML_CUDA_NO_POOL_VMM | Source implemented; validation partial | Legacy temporary pool can be selected without disabling custom weight VMM. |
-| MMProj estimate-only reporting | Implemented; build- and estimate-verified | Aggregate MMProj totals printed by backend device in fit-print mode. CPU-backed/null-device compute entries are normalized and combined into one Host row; fit-params accepts the worker-matching --no-kv-unified option. |
+| MMProj estimate-only reporting | Implemented; build- and estimate-verified | Aggregate MMProj totals printed by backend device in fit-print mode. CPU-backed/null-device compute entries are normalized and combined into one Host row; fit-params accepts the worker-matching --no-kv-unified option. betterVRAMd now presents these rows as aggregate MTMD/projector totals rather than main-model weights/context/compute. |
 | Chat-template reasoning capability discovery | Implemented; build-verified; automated tests passed | `common_chat_templates` computes separate reasoning-channel and per-request thinking-toggle flags; they are serialized in `chat_template_caps` returned by /props and private worker IPC props. `test-chat-template` passes switchable, fixed-mode, and non-reasoning cases. Custom CUDA llama-server also builds; live model behavior remains pending. |
 
 ## Verification record
@@ -53,18 +54,14 @@ These tests exercise VMM buffer/transaction logic; they do not prove complete mo
 
 A Qwen3.5-4B model with its matching BF16 mmproj was tested on a GTX 1050 under WSL2.
 
-Observed:
-- The preflight included the projector and selected 8 GPU layers.
-- GPU use reached about 2003 MiB while model/projector allocations were resident.
-- The automatic post-inference SLEEP completed; a later measurement showed about 45 MiB.
-- WAKE completed and GPU use returned to about 2003 MiB.
+Observed on 2026-12-06 for Qwen3.5-4B-Uncensored-HauhauCS-Aggressive Q4_K_M plus its matching BF16 mmproj on a GTX 1050 under WSL2:
+- Fresh-load image inference completed successfully.
+- Repeated image inference after SLEEP 2.0 / WAKE completed successfully; worker logs confirmed the BF16 mmproj was reloaded from its configured path.
+- With 15 GPU layers, device-wide usage was approximately 2,477 MiB awake and 45 MiB while retained sleeping; explicit unload returned reported GPU use to 0 MiB.
+- A low-budget image request was rejected with HTTP 409 before worker startup and 0 MiB GPU use; restoring the session budget allowed inference again.
+- These results supersede the earlier failed image/post-WAKE attempt for this tested model/build/configuration. They do not prove projector reconstruction failure/quarantine recovery.
 
-Not accepted:
-- The first image request returned completion tokens but empty text.
-- The post-WAKE image request did not produce a recorded completion and the server exited unexpectedly.
-- WSL DXG logs showed GPU virtual-address reservation/query errors; later GPU diagnostic calls blocked.
-- The samples were not tightly bracketed around the SLEEP boundary, so they are indicative rather than a precise allocation delta.
-- Image inference after WAKE, repeated cycles, and insufficient-VRAM recovery remain unverified.
+The new phase-labelled memory instrumentation has not yet been built or exercised. Its device-wide snapshots should be captured with unrelated GPU activity controlled; they remain approximate deltas, not per-allocation measurements.
 
 ### GGML_CUDA_NO_POOL_VMM
 
@@ -85,10 +82,10 @@ Not accepted:
 
 ## Current limitations
 
-1. Multimodal post-WAKE image inference is not accepted.
+1. Multimodal post-WAKE image inference is runtime-verified for the tested Qwen3.5 + BF16 mmproj pair; actual projector reconstruction failure/quarantine recovery remains pending.
 2. MTMD projector/auxiliary weights are reloaded from disk on wake, not preserved through custom VMM.
 3. GGML_CUDA_NO_POOL_VMM still needs a complete server relink and CUDA validation.
 4. The current WSL GPU-PV/DXG failure must be resolved before further CUDA acceptance attempts.
-5. The supplementary MMProj estimate is build- and estimate-verified; its no-allocation results remain estimates and do not replace runtime accounting.
+5. The supplementary MMProj estimate is build- and estimate-verified; its no-allocation results remain estimates and do not replace runtime accounting. Phase-separated device-wide MTMD memory diagnostics are implemented in source but still require a complete server build and controlled runtime capture.
 6. The retained sleep path remains restricted for configurations whose auxiliary state is not safely reconstructed.
 7. Chat-template capability discovery and the complete CUDA llama-server build are verified; live model/template behavior and browser toggle acceptance remain pending.
