@@ -371,6 +371,7 @@ static void test_thinking_capability_detection() {
     const auto toggle_caps = common_chat_templates_get_caps(toggle_templates.get());
     assert(toggle_caps.at("supports_reasoning_channel").get<bool>());
     assert(toggle_caps.at("supports_thinking_toggle").get<bool>());
+    assert(toggle_caps.at("supports_reasoning_budget").get<bool>());
 
     const std::string fixed_template = R"(
 {%- for message in messages -%}
@@ -389,6 +390,7 @@ static void test_thinking_capability_detection() {
     const auto fixed_caps = common_chat_templates_get_caps(fixed_templates.get());
     assert(fixed_caps.at("supports_reasoning_channel").get<bool>());
     assert(!fixed_caps.at("supports_thinking_toggle").get<bool>());
+    assert(fixed_caps.at("supports_reasoning_budget").get<bool>());
 
     const std::string plain_template = R"(
 {%- for message in messages -%}
@@ -402,6 +404,7 @@ static void test_thinking_capability_detection() {
     const auto plain_caps = common_chat_templates_get_caps(plain_templates.get());
     assert(!plain_caps.at("supports_reasoning_channel").get<bool>());
     assert(!plain_caps.at("supports_thinking_toggle").get<bool>());
+    assert(!plain_caps.at("supports_reasoning_budget").get<bool>());
 }
 
 int main_automated_tests(void) {
