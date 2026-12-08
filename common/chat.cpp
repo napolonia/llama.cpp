@@ -403,6 +403,30 @@ bool common_chat_templates_support_enable_thinking(const common_chat_templates *
     return params.supports_thinking;
 }
 
+static bool common_chat_templates_support_reasoning_budget(const common_chat_templates * chat_templates) {
+    if (chat_templates == nullptr) {
+        return false;
+    }
+
+    try {
+        common_chat_templates_inputs inputs;
+        inputs.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
+        common_chat_msg msg;
+        msg.role    = "user";
+        msg.content = "test";
+        inputs.messages = { msg };
+        inputs.enable_thinking = true;
+        inputs.add_generation_prompt = true;
+
+        const auto params = common_chat_templates_apply(chat_templates, inputs);
+        return params.supports_thinking
+            && !params.thinking_start_tag.empty()
+            && !params.thinking_end_tags.empty();
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
 bool common_chat_templates_support_thinking_toggle(const common_chat_templates * chat_templates) {
     if (chat_templates == nullptr) {
         return false;
@@ -2145,5 +2169,6 @@ common_json common_chat_templates_get_caps(const common_chat_templates * chat_te
     result["reasoning_effort_rejected"] = caps.reasoning_effort_rejected;
     result["supports_reasoning_channel"] = chat_templates->supports_reasoning_channel;
     result["supports_thinking_toggle"] = chat_templates->supports_thinking_toggle;
+    result["supports_reasoning_budget"] = common_chat_templates_support_reasoning_budget(chat_templates);
     return result;
 }
