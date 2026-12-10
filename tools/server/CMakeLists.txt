@@ -64,7 +64,11 @@ target_include_directories(${TARGET} PRIVATE ../mtmd ${PROJECT_SOURCE_DIR})
 target_link_libraries(${TARGET} PUBLIC server-context llama-ui cpp-httplib ${CMAKE_THREAD_LIBS_INIT})
 
 if (LLAMA_BUILD_TESTS AND NOT CMAKE_JS_VERSION AND NOT WIN32)
-    llama_build_and_test(${PROJECT_SOURCE_DIR}/tests/test-server-ipc.cpp LABEL behavior LINK llama-server-impl)
+    add_executable(test-server-ipc ${PROJECT_SOURCE_DIR}/tests/test-server-ipc.cpp)
+    target_compile_features(test-server-ipc PRIVATE cxx_std_17)
+    target_link_libraries(test-server-ipc PRIVATE llama-server-impl)
+    add_test(NAME test-server-ipc COMMAND $<TARGET_FILE:test-server-ipc>)
+    set_property(TEST test-server-ipc PROPERTY LABELS behavior)
 endif()
 
 
