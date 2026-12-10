@@ -63,6 +63,11 @@ target_include_directories(${TARGET} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(${TARGET} PRIVATE ../mtmd ${PROJECT_SOURCE_DIR})
 target_link_libraries(${TARGET} PUBLIC server-context llama-ui cpp-httplib ${CMAKE_THREAD_LIBS_INIT})
 
+if (LLAMA_BUILD_TESTS AND NOT CMAKE_JS_VERSION AND NOT WIN32)
+    llama_build_and_test(${PROJECT_SOURCE_DIR}/tests/test-server-ipc.cpp LABEL behavior LINK llama-server-impl)
+endif()
+
+
 add_dependencies(${TARGET} llama-ui-assets)
 
 if(LLAMA_TOOLS_INSTALL)
