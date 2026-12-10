@@ -346,12 +346,9 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
 
     const bool is_completion = command == "completion" || command == "chat_completion";
     const uint64_t active_request_id = request_id.get<uint64_t>();
-    std::function<bool()> should_stop = [this, is_completion, active_request_id]() {
+    std::function<bool()> should_stop = [this, active_request_id]() {
         if (stopping.load() || peer_closed()) {
             return true;
-        }
-        if (!is_completion) {
-            return false;
         }
         std::lock_guard<std::mutex> lock(cancellation_mutex);
         return cancelled_request_ids.count(active_request_id) != 0;
@@ -448,7 +445,7 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     http_response.reset();
 
     bool was_cancelled = false;
-    if (is_completion) {
+    {
         std::lock_guard<std::mutex> lock(cancellation_mutex);
         was_cancelled = cancelled_request_ids.erase(active_request_id) != 0;
     }
