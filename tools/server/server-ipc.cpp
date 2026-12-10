@@ -625,6 +625,8 @@ void server_ipc_context::run() {
             json response = ipc_error("dispatch_failed", e.what());
             if (request.contains("id")) {
                 response["id"] = request["id"];
+            }
+            if (request.contains("id") && valid_request_id(request["id"])) {
                 const uint64_t request_id = request["id"].get<uint64_t>();
                 std::lock_guard<std::mutex> lock(cancellation_mutex);
                 active_request_ids.erase(request_id);
