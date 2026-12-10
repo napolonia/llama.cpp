@@ -48,6 +48,7 @@ private:
     std::mutex write_mutex;
     std::mutex cancellation_mutex;
     std::unordered_set<uint64_t> cancelled_request_ids;
+    std::unordered_set<uint64_t> active_request_ids;
     std::mutex active_mutex;
     std::condition_variable active_condition;
     size_t active_requests = 0;
