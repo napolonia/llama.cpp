@@ -318,6 +318,42 @@ void test_parallel_cancellation_is_request_scoped() {
     fixture.shutdown_worker(4);
 }
 
+void test_cancellation_before_dispatch_is_retained() {
+    ipc_fixture fixture;
+
+    // Keep a live request so its cancellation response acts as an ordering
+    // barrier for the independent cancellation-reader thread.
+    fixture.submit(20);
+    require(fixture.state->wait_for(20, true), "barrier request did not enter its stream");
+
+    // Cancellation frames share one ordered socket. Seeing request 21 cancel
+    // proves the reader consumed the preceding cancellation for not-yet-
+    // dispatched request 22 as well.
+    send_cancel(fixture.cancel[0], 22);
+    send_cancel(fixture.cancel[0], 21);
+    fixture.submit(21);
+    require(fixture.state->wait_for(21, true), "barrier cancellation request did not enter its stream");
+
+    const json barrier_response = fixture.response_for(21);
+    require(!barrier_response.value("ok", true)
+            && barrier_response.at("error").at("code") == "cancelled",
+            "barrier request was not cancelled");
+
+    // Request 22 is submitted only after the cancellation reader has consumed
+    // its cancellation frame. Its handler must observe should_stop immediately.
+    fixture.submit(22);
+    require(fixture.state->wait_for(22, true), "pre-cancelled request did not enter its stream");
+    const json pre_cancelled = fixture.response_for(22);
+    require(!pre_cancelled.value("ok", true)
+            && pre_cancelled.at("error").at("code") == "cancelled",
+            "cancellation received before dispatch was not retained");
+
+    fixture.state->release(20);
+    const json remaining = fixture.response_for(20);
+    require(remaining.value("ok", false), "unrelated barrier request was interrupted");
+    fixture.shutdown_worker(23);
+}
+
 void test_shutdown_drains_active_dispatchers() {
     ipc_fixture fixture;
     fixture.submit(7);
@@ -343,6 +379,7 @@ void test_client_disconnect_stops_active_dispatchers() {
 int main() {
     try {
         test_parallel_cancellation_is_request_scoped();
+        test_cancellation_before_dispatch_is_retained();
         test_shutdown_drains_active_dispatchers();
         test_client_disconnect_stops_active_dispatchers();
     } catch (const std::exception & e) {
