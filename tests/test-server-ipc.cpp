@@ -184,6 +184,7 @@ public:
     int cancel[2] = {-1, -1};
     std::shared_ptr<shared_state> state = std::make_shared<shared_state>();
     std::unique_ptr<server_ipc_context> ipc;
+    std::unordered_map<uint64_t, json> received_responses;
 
     ipc_fixture() : routes(params, server) {
         routes.post_chat_completions = [shared = state](const server_http_req & req) {
@@ -250,11 +251,22 @@ public:
     }
 
     json response_for(uint64_t id) {
+        const auto existing = received_responses.find(id);
+        if (existing != received_responses.end()) {
+            json response = std::move(existing->second);
+            received_responses.erase(existing);
+            return response;
+        }
         for (;;) {
             json frame = read_frame(control[0]);
-            if (frame.value("id", uint64_t(0)) == id && !frame.contains("event")) {
+            if (frame.contains("event")) {
+                continue;
+            }
+            const uint64_t response_id = frame.value("id", uint64_t(0));
+            if (response_id == id) {
                 return frame;
             }
+            received_responses.emplace(response_id, std::move(frame));
         }
     }
 
