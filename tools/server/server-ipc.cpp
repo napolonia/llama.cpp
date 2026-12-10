@@ -533,12 +533,18 @@ void server_ipc_context::run_control() {
             SRV_WRN("%s", "ignoring invalid zero request ID on cancellation channel\n");
             continue;
         }
+        bool request_is_active = false;
         {
             std::lock_guard<std::mutex> lock(cancellation_mutex);
-            cancelled_request_ids.insert(request_id);
+            request_is_active = active_request_ids.count(request_id) != 0;
+            if (request_is_active) {
+                cancelled_request_ids.insert(request_id);
+            }
         }
-        SRV_INF("betterVRAMd requested cancellation for inference request %llu\n",
-                static_cast<unsigned long long>(request_id));
+        if (request_is_active) {
+            SRV_INF("betterVRAMd requested cancellation for inference request %llu\n",
+                    static_cast<unsigned long long>(request_id));
+        }
     }
 #endif
 }
@@ -555,7 +561,9 @@ void server_ipc_context::run() {
         // race with process teardown. Ordinary commands are dispatched on
         // independent threads and their response frames are write-locked.
         const bool is_shutdown = request.is_object()
-            && request.value("command", std::string()) == "shutdown";
+            && request.contains("command")
+            && request["command"].is_string()
+            && request["command"] == "shutdown";
         if (is_shutdown) {
             json response;
             dispatch(request, response);
@@ -569,11 +577,28 @@ void server_ipc_context::run() {
             std::lock_guard<std::mutex> lock(active_mutex);
             ++active_requests;
         }
+        if (request.contains("id") && valid_request_id(request["id"])) {
+            std::lock_guard<std::mutex> lock(cancellation_mutex);
+            active_request_ids.insert(request["id"].get<uint64_t>());
+        }
 
         try {
-            std::thread([this, request = std::move(request)]() mutable {
+            std::thread([this, request]() mutable {
                 json response;
-                const bool keep_running = dispatch(request, response);
+                bool keep_running = true;
+                try {
+                    keep_running = dispatch(request, response);
+                } catch (const std::exception & e) {
+                    response = ipc_error("worker_exception", e.what());
+                    if (request.contains("id")) {
+                        response["id"] = request["id"];
+                    }
+                } catch (...) {
+                    response = ipc_error("worker_exception", "Unknown worker dispatcher exception.");
+                    if (request.contains("id")) {
+                        response["id"] = request["id"];
+                    }
+                }
                 if (!response.is_null() && !write_frame(response)) {
                     stopping.store(true);
                     if (fd >= 0) {
@@ -586,6 +611,12 @@ void server_ipc_context::run() {
                         shutdown(fd, SHUT_RDWR);
                     }
                 }
+                if (request.contains("id") && valid_request_id(request["id"])) {
+                    const uint64_t request_id = request["id"].get<uint64_t>();
+                    std::lock_guard<std::mutex> lock(cancellation_mutex);
+                    active_request_ids.erase(request_id);
+                    cancelled_request_ids.erase(request_id);
+                }
                 {
                     std::lock_guard<std::mutex> lock(active_mutex);
                     GGML_ASSERT(active_requests > 0);
@@ -597,6 +628,10 @@ void server_ipc_context::run() {
             json response = ipc_error("dispatch_failed", e.what());
             if (request.contains("id")) {
                 response["id"] = request["id"];
+                const uint64_t request_id = request["id"].get<uint64_t>();
+                std::lock_guard<std::mutex> lock(cancellation_mutex);
+                active_request_ids.erase(request_id);
+                cancelled_request_ids.erase(request_id);
             }
             write_frame(response);
             {
