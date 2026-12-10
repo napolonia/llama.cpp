@@ -227,6 +227,7 @@ bool server_ipc_context::read_frame(json & message) {
 }
 
 bool server_ipc_context::write_frame(const json & message) {
+    std::lock_guard<std::mutex> write_lock(write_mutex);
     std::string body;
     try {
         body = message.dump_safe();
@@ -346,8 +347,14 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     const bool is_completion = command == "completion" || command == "chat_completion";
     const uint64_t active_request_id = request_id.get<uint64_t>();
     std::function<bool()> should_stop = [this, is_completion, active_request_id]() {
-        return stopping.load() || peer_closed()
-            || (is_completion && cancel_request_id.load() == active_request_id);
+        if (stopping.load() || peer_closed()) {
+            return true;
+        }
+        if (!is_completion) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(cancellation_mutex);
+        return cancelled_request_ids.count(active_request_id) != 0;
     };
     server_http_req http_request {
         {},
@@ -413,8 +420,11 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             return false;
         }
 
-        uint64_t expected_cancel_id = active_request_id;
-        const bool was_cancelled = cancel_request_id.compare_exchange_strong(expected_cancel_id, 0);
+        bool was_cancelled = false;
+        {
+            std::lock_guard<std::mutex> lock(cancellation_mutex);
+            was_cancelled = cancelled_request_ids.erase(active_request_id) != 0;
+        }
         if (was_cancelled) {
             response = ipc_error("cancelled", "Inference request was cancelled.");
             response["id"] = request_id;
@@ -437,9 +447,11 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     http_response->on_complete();
     http_response.reset();
 
-    uint64_t expected_cancel_id = active_request_id;
-    const bool was_cancelled = is_completion
-        && cancel_request_id.compare_exchange_strong(expected_cancel_id, 0);
+    bool was_cancelled = false;
+    if (is_completion) {
+        std::lock_guard<std::mutex> lock(cancellation_mutex);
+        was_cancelled = cancelled_request_ids.erase(active_request_id) != 0;
+    }
     if (was_cancelled) {
         response = ipc_error("cancelled", "Inference request was cancelled.");
         response["id"] = request_id;
@@ -521,7 +533,10 @@ void server_ipc_context::run_control() {
             SRV_WRN("%s", "ignoring invalid zero request ID on cancellation channel\n");
             continue;
         }
-        cancel_request_id.store(request_id);
+        {
+            std::lock_guard<std::mutex> lock(cancellation_mutex);
+            cancelled_request_ids.insert(request_id);
+        }
         SRV_INF("betterVRAMd requested cancellation for inference request %llu\n",
                 static_cast<unsigned long long>(request_id));
     }
@@ -535,13 +550,61 @@ void server_ipc_context::run() {
         if (!read_frame(request)) {
             break;
         }
-        json response;
-        const bool keep_running = dispatch(request, response);
-        if (!response.is_null() && !write_frame(response)) {
+
+        // Shutdown is handled by the reader thread so no new dispatch can
+        // race with process teardown. Ordinary commands are dispatched on
+        // independent threads and their response frames are write-locked.
+        const bool is_shutdown = request.is_object()
+            && request.value("command", std::string()) == "shutdown";
+        if (is_shutdown) {
+            json response;
+            dispatch(request, response);
+            if (!response.is_null()) {
+                write_frame(response);
+            }
             break;
         }
-        if (!keep_running) {
-            break;
+
+        {
+            std::lock_guard<std::mutex> lock(active_mutex);
+            ++active_requests;
+        }
+
+        try {
+            std::thread([this, request = std::move(request)]() mutable {
+                json response;
+                const bool keep_running = dispatch(request, response);
+                if (!response.is_null() && !write_frame(response)) {
+                    stopping.store(true);
+                    if (fd >= 0) {
+                        shutdown(fd, SHUT_RDWR);
+                    }
+                }
+                if (!keep_running) {
+                    stopping.store(true);
+                    if (fd >= 0) {
+                        shutdown(fd, SHUT_RDWR);
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lock(active_mutex);
+                    GGML_ASSERT(active_requests > 0);
+                    --active_requests;
+                }
+                active_condition.notify_all();
+            }).detach();
+        } catch (const std::exception & e) {
+            json response = ipc_error("dispatch_failed", e.what());
+            if (request.contains("id")) {
+                response["id"] = request["id"];
+            }
+            write_frame(response);
+            {
+                std::lock_guard<std::mutex> lock(active_mutex);
+                GGML_ASSERT(active_requests > 0);
+                --active_requests;
+            }
+            active_condition.notify_all();
         }
     }
 #endif
@@ -554,4 +617,10 @@ void server_ipc_context::run() {
     if (ready_announced.load()) {
         ctx_server.terminate();
     }
+#ifndef _WIN32
+    // Keep this context alive until every detached dispatcher has released
+    // its route/queue references. terminate() wakes any response readers.
+    std::unique_lock<std::mutex> lock(active_mutex);
+    active_condition.wait(lock, [this]() { return active_requests == 0; });
+#endif
 }
