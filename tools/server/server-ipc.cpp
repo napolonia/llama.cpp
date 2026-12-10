@@ -393,9 +393,9 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             return true;
         }
 
-        // Streaming chunks are independent, request-correlated IPC events. The
-        // final ordinary response frame closes the stream and releases the
-        // single-flight channel for the next command.
+        // Streaming chunks are independent, request-correlated IPC events.
+        // The final ordinary response frame closes this request's stream; other
+        // requests continue using the multiplexed control channel concurrently.
         std::string chunk;
         bool stream_ok = true;
         do {
