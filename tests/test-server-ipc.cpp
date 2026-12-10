@@ -8,6 +8,7 @@
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <poll.h>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -166,6 +167,14 @@ struct shared_state {
     }
 };
 
+class tracked_response : public server_http_res {
+public:
+    std::function<void()> completed;
+    void on_complete() override {
+        if (completed) completed();
+    }
+};
+
 class ipc_fixture {
 public:
     common_params params;
@@ -187,7 +196,7 @@ public:
             }
             shared->condition.notify_all();
 
-            auto response = std::make_unique<server_http_res>();
+            auto response = std::make_unique<tracked_response>();
             const std::function<bool()> should_stop = req.should_stop;
             response->next = [shared, request, should_stop, id, emitted = false](std::string & chunk) mutable {
                 if (emitted) {
@@ -210,7 +219,7 @@ public:
                 chunk = "test-chunk";
                 return true;
             };
-            response->on_complete = [shared, id]() { shared->mark_completed(id); };
+            response->completed = [shared, id]() { shared->mark_completed(id); };
             return response;
         };
 
