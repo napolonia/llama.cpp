@@ -3,9 +3,12 @@
 #include "server-common.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
-#include <thread>
 #include <cstdint>
+#include <mutex>
+#include <thread>
+#include <unordered_set>
 
 struct server_context;
 struct server_routes;
@@ -42,7 +45,12 @@ private:
     std::atomic<bool> stopping = false;
     std::thread thread;
     std::thread control_thread;
-    std::atomic<uint64_t> cancel_request_id = 0;
+    std::mutex write_mutex;
+    std::mutex cancellation_mutex;
+    std::unordered_set<uint64_t> cancelled_request_ids;
+    std::mutex active_mutex;
+    std::condition_variable active_condition;
+    size_t active_requests = 0;
     bool started = false;
     std::atomic<bool> ready_announced = false;
 };
