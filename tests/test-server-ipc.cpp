@@ -234,6 +234,9 @@ public:
         if (ipc) {
             ipc->stop();
             ipc->join();
+            // join() closes the server-side descriptors owned by the IPC context.
+            control[1] = -1;
+            cancel[1] = -1;
         }
         if (control[0] >= 0) close(control[0]);
         if (control[1] >= 0) close(control[1]);
