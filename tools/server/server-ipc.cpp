@@ -533,18 +533,15 @@ void server_ipc_context::run_control() {
             SRV_WRN("%s", "ignoring invalid zero request ID on cancellation channel\n");
             continue;
         }
-        bool request_is_active = false;
         {
+            // Cancellation may arrive just before the request frame is
+            // dispatched on the control thread. IDs are monotonic and are
+            // removed by the request dispatcher after completion.
             std::lock_guard<std::mutex> lock(cancellation_mutex);
-            request_is_active = active_request_ids.count(request_id) != 0;
-            if (request_is_active) {
-                cancelled_request_ids.insert(request_id);
-            }
+            cancelled_request_ids.insert(request_id);
         }
-        if (request_is_active) {
-            SRV_INF("betterVRAMd requested cancellation for inference request %llu\n",
-                    static_cast<unsigned long long>(request_id));
-        }
+        SRV_INF("betterVRAMd requested cancellation for inference request %llu\n",
+                static_cast<unsigned long long>(request_id));
     }
 #endif
 }
