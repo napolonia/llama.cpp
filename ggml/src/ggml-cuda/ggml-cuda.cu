@@ -541,6 +541,49 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
 
     ggml_cuda_buffer buffer_pool[MAX_BUFFERS] = {};
     size_t pool_size = 0;
+    size_t cached_size = 0;
+
+    uint64_t alloc_count = 0;
+    uint64_t fresh_alloc_count = 0;
+    uint64_t reuse_count = 0;
+    uint64_t free_count = 0;
+    uint64_t cache_full_free_count = 0;
+    uint64_t cache_flush_count = 0;
+    uint64_t requested_bytes = 0;
+    uint64_t fresh_allocated_bytes = 0;
+    uint64_t reused_bytes = 0;
+    uint64_t freed_bytes = 0;
+    uint64_t cache_full_free_bytes = 0;
+    uint64_t cache_flushed_bytes = 0;
+
+    void log_stats(const char * event) const {
+        static const bool enabled = ggml_cuda_env_flag("GGML_CUDA_POOL_STATS");
+        if (!enabled) {
+            return;
+        }
+
+        GGML_LOG_INFO(
+            GGML_CUDA_NAME " pool-stats[%d] event=%s "
+            "allocs=%llu fresh=%llu reuse=%llu frees=%llu "
+            "requested_bytes=%llu fresh_bytes=%llu reused_bytes=%llu freed_bytes=%llu "
+            "pool_bytes=%zu checked_out_bytes=%zu cached_bytes=%zu "
+            "cache_full_frees=%llu cache_full_free_bytes=%llu "
+            "cache_flushes=%llu cache_flushed_bytes=%llu\\n",
+            device, event,
+            (unsigned long long) alloc_count,
+            (unsigned long long) fresh_alloc_count,
+            (unsigned long long) reuse_count,
+            (unsigned long long) free_count,
+            (unsigned long long) requested_bytes,
+            (unsigned long long) fresh_allocated_bytes,
+            (unsigned long long) reused_bytes,
+            (unsigned long long) freed_bytes,
+            pool_size, pool_size - cached_size, cached_size,
+            (unsigned long long) cache_full_free_count,
+            (unsigned long long) cache_full_free_bytes,
+            (unsigned long long) cache_flush_count,
+            (unsigned long long) cache_flushed_bytes);
+    }
 
     ggml_cuda_pool_leg(ggml_backend_cuda_context & ctx, int device) :
         ctx(ctx),
@@ -554,6 +597,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
 
     void clear_pool() {
         ggml_cuda_set_device(device);
+        const size_t flushed_bytes = cached_size;
         for (int i = 0; i < MAX_BUFFERS; ++i) {
             ggml_cuda_buffer & b = buffer_pool[i];
             if (b.ptr != nullptr) {
@@ -562,6 +606,12 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
                 b.ptr  = nullptr;
                 b.size = 0;
             }
+        }
+        cached_size = 0;
+        if (flushed_bytes > 0) {
+            ++cache_flush_count;
+            cache_flushed_bytes += flushed_bytes;
+            log_stats("cache-flush");
         }
     }
 
@@ -580,6 +630,8 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
     }
 
     void * alloc(size_t size, size_t * actual_size) override {
+        ++alloc_count;
+        requested_bytes += size;
 #ifdef DEBUG_CUDA_MALLOC
         int nnz = 0;
         size_t max_size = 0;
@@ -601,8 +653,12 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
                         if (!best_diff) {
                             void * ptr = b.ptr;
                             *actual_size = b.size;
+                            cached_size -= b.size;
+                            ++reuse_count;
+                            reused_bytes += b.size;
                             b.ptr = nullptr;
                             b.size = 0;
+                            log_stats("reuse");
                             return ptr;
                         }
                     }
@@ -613,8 +669,12 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
             ggml_cuda_buffer& b = buffer_pool[ibest];
             void * ptr = b.ptr;
             *actual_size = b.size;
+            cached_size -= b.size;
+            ++reuse_count;
+            reused_bytes += b.size;
             b.ptr = nullptr;
             b.size = 0;
+            log_stats("reuse");
             return ptr;
         }
         void * ptr;
@@ -638,6 +698,9 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
         CUDA_CHECK(err);
         *actual_size = look_ahead_size;
         pool_size += look_ahead_size;
+        ++fresh_alloc_count;
+        fresh_allocated_bytes += look_ahead_size;
+        log_stats("fresh");
 #ifdef DEBUG_CUDA_MALLOC
         GGML_LOG_INFO("%s[%d]: %d buffers, max_size = %u MB, pool_size = %u MB, requested %u MB\n", __func__, device, nnz,
                            (uint32_t)(max_size / 1024 / 1024), (uint32_t)(pool_size / 1024 / 1024), (uint32_t)(size / 1024 / 1024));
@@ -646,11 +709,15 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
     }
 
     void free(void * ptr, size_t size) override {
+        ++free_count;
+        freed_bytes += size;
         for (int i = 0; i < MAX_BUFFERS; ++i) {
             ggml_cuda_buffer& b = buffer_pool[i];
             if (b.ptr == nullptr) {
                 b.ptr = ptr;
                 b.size = size;
+                cached_size += size;
+                log_stats("free-cached");
                 return;
             }
         }
@@ -658,7 +725,10 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
         ggml_cuda_set_device(device);
         CUDA_CHECK(cudaFree(ptr));
         pool_size -= size;
+        ++cache_full_free_count;
+        cache_full_free_bytes += size;
         invalidate_cuda_graphs();
+        log_stats("free-direct");
     }
 };
 
