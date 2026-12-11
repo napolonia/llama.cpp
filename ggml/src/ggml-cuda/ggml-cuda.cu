@@ -568,7 +568,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
             "requested_bytes=%llu fresh_bytes=%llu reused_bytes=%llu freed_bytes=%llu "
             "pool_bytes=%zu checked_out_bytes=%zu cached_bytes=%zu "
             "cache_full_frees=%llu cache_full_free_bytes=%llu "
-            "cache_flushes=%llu cache_flushed_bytes=%llu\\n",
+            "cache_flushes=%llu cache_flushed_bytes=%llu\n",
             device, event,
             (unsigned long long) alloc_count,
             (unsigned long long) fresh_alloc_count,
@@ -684,7 +684,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
         cudaError_t err = ggml_cuda_device_malloc(&ptr, look_ahead_size, device);
         if (err == cudaErrorMemoryAllocation) {
             (void)cudaGetLastError();
-            const size_t cached_bytes = pool_size;
+            const size_t cached_bytes = cached_size;
             GGML_LOG_DEBUG(GGML_CUDA_NAME " pool[%d]: alloc of %.2f MiB failed, flushing %.2f MiB of cached buffers and retrying\n",
                            device, look_ahead_size/1024.0/1024.0, cached_bytes/1024.0/1024.0);
             CUDA_CHECK(cudaDeviceSynchronize());
