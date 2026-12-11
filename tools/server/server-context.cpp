@@ -48,9 +48,14 @@
 
 constexpr int HTTP_POLLING_SECONDS = 1;
 
-static void server_log_device_memory_snapshot(const char * phase) {
-    // These are device-wide free/total samples, not allocation-level accounting.
-    // Other processes and allocator/runtime pools can affect the observed deltas.
+static void server_log_device_memory_snapshot(const char * phase, llama_context * ctx = nullptr) {
+    // Synchronize this inference context before taking the device-wide CUDA/backend sample.
+    // Other processes and allocator/runtime pools can still affect the observed deltas.
+    if (ctx != nullptr) {
+        llama_synchronize(ctx);
+    }
+    const int64_t timestamp_us = ggml_time_us();
+
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         ggml_backend_dev_t device = ggml_backend_dev_get(i);
         const auto type = ggml_backend_dev_type(device);
@@ -71,9 +76,10 @@ static void server_log_device_memory_snapshot(const char * phase) {
             : 0;
         constexpr double MIB = 1024.0 * 1024.0;
         SRV_INF(
-            "[betterVRAMd-memory] phase=%s device=%s free=%.2f MiB "
+            "[betterVRAMd-memory] timestamp_us=%" PRId64 " phase=%s device=%s free=%.2f MiB "
             "used=%.2f MiB total=%.2f MiB "
-            "(device-wide sample; not allocation-level accounting)\n",
+            "(synchronized context/device-wide sample; not allocation-level accounting)\n",
+            timestamp_us,
             phase,
             ggml_backend_dev_name(device),
             free_bytes / MIB,
@@ -969,6 +975,13 @@ static int encode_mtmd_chunk(const server_slot & slot, mtmd::batch_ptr & mbatch,
         return -1;
     }
 
+    // Capture one synchronized device-wide sample after the first successful multimodal encode.
+    static std::atomic<bool> first_encode_snapshot_logged = false;
+    bool expected = false;
+    if (first_encode_snapshot_logged.compare_exchange_strong(expected, true)) {
+        server_log_device_memory_snapshot("inference-after-first-mtmd-batch-encode", slot.ctx_tgt);
+    }
+
     return 0;
 }
 
@@ -1317,7 +1330,7 @@ private:
         SRV_INF("%s", "SLEEP 2.0: releasing inference context and dependent server state\n");
         const bool had_mtmd_context = mctx != nullptr;
         if (had_mtmd_context) {
-            server_log_device_memory_snapshot("sleep-before-mtmd-release");
+            server_log_device_memory_snapshot("sleep-before-mtmd-release", ctx_tgt);
         }
         // Release all context-dependent slot state while ctx_tgt and mctx
         // are still valid.
@@ -1338,7 +1351,7 @@ private:
                 "[betterVRAMd-memory] MTMD release completed in %.2f ms\n",
                 (ggml_time_us() - mtmd_release_started_us) / 1000.0
             );
-            server_log_device_memory_snapshot("sleep-after-mtmd-release");
+            server_log_device_memory_snapshot("sleep-after-mtmd-release", ctx_tgt);
         } else {
             release_multimodal_context();
         }
@@ -1617,7 +1630,8 @@ private:
         vocab = llama_model_get_vocab(model_tgt);
         server_log_device_memory_snapshot(
             is_resume ? "wake-after-main-model-and-context-restore"
-                      : "load-after-main-model-and-context-create"
+                      : "load-after-main-model-and-context-create",
+            ctx_tgt
         );
 
         try {
@@ -1702,7 +1716,8 @@ private:
                     ? (mctx ? "wake-after-mtmd-reconstruction"
                             : "wake-after-mtmd-reconstruction-failed")
                     : (mctx ? "load-after-mtmd-initialization"
-                            : "load-after-mtmd-initialization-failed")
+                            : "load-after-mtmd-initialization-failed"),
+                ctx_tgt
             );
             if (mctx == nullptr) {
                 SRV_ERR("failed to load multimodal model, '%s'\n", mmproj_path.c_str());
