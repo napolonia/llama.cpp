@@ -2592,14 +2592,15 @@ static void ggml_cuda_log_matmul_route(
     const int cc = ggml_cuda_info().devices[device].cc;
     GGML_LOG_INFO(
         GGML_CUDA_NAME " path-stats matmul device=%d cc=%d route=%s "
-        "src0=%s[%lld,%lld,%lld,%lld] src1=%s[%lld,%lld,%lld,%lld] dst=%s "
-        "detail=%s\n",
+        "src0=%s[%lld,%lld,%lld,%lld] src1=%s[%lld,%lld,%lld,%lld] "
+        "dst=%s[%lld,%lld,%lld,%lld] detail=%s\n",
         device, cc, route,
         ggml_type_name(src0->type),
         (long long) src0->ne[0], (long long) src0->ne[1], (long long) src0->ne[2], (long long) src0->ne[3],
         ggml_type_name(src1->type),
         (long long) src1->ne[0], (long long) src1->ne[1], (long long) src1->ne[2], (long long) src1->ne[3],
-        ggml_type_name(dst->type), detail);
+        ggml_type_name(dst->type),
+        (long long) dst->ne[0], (long long) dst->ne[1], (long long) dst->ne[2], (long long) dst->ne[3], detail);
 }
 
 // returns true if a scaled matmul applied its weight scale in-kernel (mmvq/mmq epilogue or cuBLASLt fp8 fold),
