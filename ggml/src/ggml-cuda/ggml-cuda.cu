@@ -2577,7 +2577,8 @@ static void ggml_cuda_log_matmul_route(
         const ggml_tensor * src1,
         const ggml_tensor * dst,
         const char * detail = "") {
-    if (!ggml_cuda_env_flag("GGML_CUDA_PATH_STATS")) {
+    static const bool enabled = ggml_cuda_env_flag("GGML_CUDA_PATH_STATS");
+    if (!enabled) {
         return;
     }
 
