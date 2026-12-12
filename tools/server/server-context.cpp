@@ -27,6 +27,9 @@
 #include "base64.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <cstddef>
 #include <cinttypes>
 #include <deque>
@@ -48,13 +51,20 @@
 
 constexpr int HTTP_POLLING_SECONDS = 1;
 
-static void server_log_device_memory_snapshot(const char * phase, llama_context * ctx = nullptr) {
+static void server_log_device_memory_snapshot(
+        const char * phase,
+        llama_context * ctx = nullptr,
+        bool context_already_synchronized = false) {
     // Synchronize this inference context before taking the device-wide CUDA/backend sample.
+    // Callers that have already synchronized may skip the redundant synchronization.
     // Other processes and allocator/runtime pools can still affect the observed deltas.
-    if (ctx != nullptr) {
+    if (ctx != nullptr && !context_already_synchronized) {
         llama_synchronize(ctx);
     }
     const int64_t timestamp_us = ggml_time_us();
+    const int64_t timestamp_unix_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+    ).count();
 
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         ggml_backend_dev_t device = ggml_backend_dev_get(i);
@@ -64,9 +74,12 @@ static void server_log_device_memory_snapshot(const char * phase, llama_context 
             continue;
         }
 
-        size_t free_bytes = 0;
-        size_t total_bytes = 0;
-        ggml_backend_dev_memory(device, &free_bytes, &total_bytes);
+        // get_props supplies PCI identity and the same backend memory reading in one call.
+        // For CUDA this still performs cudaMemGetInfo(); it is not a passive metadata query.
+        ggml_backend_dev_props props = {};
+        ggml_backend_dev_get_props(device, &props);
+        const size_t free_bytes = props.memory_free;
+        const size_t total_bytes = props.memory_total;
         if (total_bytes == 0) {
             continue;
         }
@@ -76,17 +89,29 @@ static void server_log_device_memory_snapshot(const char * phase, llama_context 
             : 0;
         constexpr double MIB = 1024.0 * 1024.0;
         SRV_INF(
-            "[betterVRAMd-memory] timestamp_us=%" PRId64 " phase=%s device=%s free=%.2f MiB "
+            "[betterVRAMd-memory] timestamp_us=%" PRId64 " timestamp_unix_us=%" PRId64
+            " phase=%s device_index=%zu device=%s device_id=%s free=%.2f MiB "
             "used=%.2f MiB total=%.2f MiB "
             "(synchronized context/device-wide sample; not allocation-level accounting)\n",
             timestamp_us,
+            timestamp_unix_us,
             phase,
-            ggml_backend_dev_name(device),
+            i,
+            props.name != nullptr ? props.name : ggml_backend_dev_name(device),
+            props.device_id != nullptr ? props.device_id : "unknown",
             free_bytes / MIB,
             used_bytes / MIB,
             total_bytes / MIB
         );
     }
+}
+
+static bool server_memory_decode_batch_snapshot_enabled() {
+    static const bool enabled = []() {
+        const char * value = std::getenv("GGML_CUDA_PHASE_STATS");
+        return value != nullptr && (std::strcmp(value, "1") == 0 || std::strcmp(value, "true") == 0);
+    }();
+    return enabled;
 }
 
 static common_speculative_output_limits server_output_limits(const common_params & params) {
@@ -5019,6 +5044,12 @@ private:
         } else {
             // success, apply batch metrics
             metrics_post_decode(off, batch.view.size(), has_output);
+
+            // llama_process() was synchronized above when has_output is true. Keep this
+            // optional sample at the existing sync boundary and do not synchronize twice.
+            if (has_output && server_memory_decode_batch_snapshot_enabled()) {
+                server_log_device_memory_snapshot("inference-after-output-decode-batch", ctx_tgt, true);
+            }
         }
 
         // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
