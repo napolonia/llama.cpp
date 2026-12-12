@@ -1441,6 +1441,7 @@ struct ggml_cuda_stream_context;
 
 struct ggml_backend_cuda_context {
     int device;
+    int physical_device;
     uint64_t diagnostic_id = 0;
     bool path_stats = false;
     std::string name;
@@ -1512,7 +1513,7 @@ struct ggml_backend_cuda_context {
             CUBLAS_CHECK(cublasSetWorkspace(cublas_handles[device][curr_stream_no], cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device]));
             if (path_stats) {
                 GGML_LOG_INFO(GGML_CUDA_NAME " path-stats cublas-workspace event=allocated context=%llu device=%d physical_device=%d stream=%d bytes=%zu\n",
-                    (unsigned long long) diagnostic_id, device, ggml_cuda_get_physical_device(device), curr_stream_no, cublas_workspace_sizes[device]);
+                    (unsigned long long) diagnostic_id, device, physical_device, curr_stream_no, cublas_workspace_sizes[device]);
             }
 #endif
         }
