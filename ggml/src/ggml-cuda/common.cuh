@@ -1442,6 +1442,7 @@ struct ggml_cuda_stream_context;
 struct ggml_backend_cuda_context {
     int device;
     uint64_t diagnostic_id = 0;
+    bool path_stats = false;
     std::string name;
     cudaEvent_t copy_event = nullptr;
 
@@ -1509,7 +1510,7 @@ struct ggml_backend_cuda_context {
             }
             CUDA_CHECK(cudaMalloc(&cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device]));
             CUBLAS_CHECK(cublasSetWorkspace(cublas_handles[device][curr_stream_no], cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device]));
-            if (ggml_cuda_env_flag("GGML_CUDA_PATH_STATS")) {
+            if (path_stats) {
                 GGML_LOG_INFO(GGML_CUDA_NAME " path-stats cublas-workspace event=allocated context=%llu device=%d physical_device=%d stream=%d bytes=%zu\n",
                     (unsigned long long) diagnostic_id, device, ggml_cuda_get_physical_device(device), curr_stream_no, cublas_workspace_sizes[device]);
             }
