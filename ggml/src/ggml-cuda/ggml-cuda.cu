@@ -1012,6 +1012,7 @@ static std::atomic<uint64_t> ggml_cuda_context_diagnostic_id{0};
 ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :
     device(device),
     diagnostic_id(++ggml_cuda_context_diagnostic_id),
+    path_stats(ggml_cuda_env_flag("GGML_CUDA_PATH_STATS")),
     name(GGML_CUDA_NAME + std::to_string(device)),
     concurrent_stream_context(std::make_unique<ggml_cuda_stream_context>()) {
 }
@@ -1138,6 +1139,21 @@ static std::atomic<int> ggml_cuda_lock_counter;
 ggml_backend_cuda_context::~ggml_backend_cuda_context() {
     std::unique_lock<std::mutex> lock(ggml_cuda_lock);
     ggml_cuda_lock_cv.wait(lock, []{ return ggml_cuda_lock_counter.load(std::memory_order_relaxed) == 0; });
+
+    if (path_stats) {
+        size_t workspace_count = 0;
+        size_t workspace_bytes = 0;
+        for (int i = 0; i < GGML_CUDA_MAX_DEVICES; ++i) {
+            for (int j = 0; j < GGML_CUDA_MAX_STREAMS; ++j) {
+                if (cublas_workspaces[i][j] != nullptr) {
+                    ++workspace_count;
+                    workspace_bytes += cublas_workspace_sizes[i];
+                }
+            }
+        }
+        GGML_LOG_INFO(GGML_CUDA_NAME " path-stats cublas-workspace event=context_destroy context=%llu device=%d workspace_count=%zu workspace_bytes=%zu\n",
+            (unsigned long long) diagnostic_id, device, workspace_count, workspace_bytes);
+    }
 
     if (copy_event != nullptr) {
         CUDA_CHECK(cudaEventDestroy(copy_event));
