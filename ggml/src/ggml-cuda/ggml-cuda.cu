@@ -739,6 +739,10 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
 
     int device;
     int physical_device;
+    int stream_no;
+    uint64_t context_id;
+    bool path_stats;
+    size_t peak_pool_used = 0;
     CUdeviceptr pool_addr = 0;
     size_t pool_used = 0;
     size_t pool_size = 0;
@@ -748,14 +752,21 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
     std::vector<std::pair<CUdeviceptr, size_t>> mappings;
 #endif
 
-    explicit ggml_cuda_pool_vmm(int device) :
+    explicit ggml_cuda_pool_vmm(int device, int stream_no, uint64_t context_id) :
         device(device),
         physical_device(ggml_cuda_get_physical_device(device)),
+        stream_no(stream_no),
+        context_id(context_id),
+        path_stats(ggml_cuda_env_flag("GGML_CUDA_PATH_STATS")),
         granularity(ggml_cuda_info().devices[device].vmm_granularity) {
     }
 
     ~ggml_cuda_pool_vmm() {
         if (pool_addr != 0) {
+            if (path_stats) {
+                GGML_LOG_INFO(GGML_CUDA_NAME " path-stats vmm-pool event=destroy_begin context=%llu device=%d physical_device=%d stream=%d pool_size_bytes=%zu pool_used_bytes=%zu peak_pool_used_bytes=%zu\n",
+                    (unsigned long long) context_id, device, physical_device, stream_no, pool_size, pool_used, peak_pool_used);
+            }
 #if defined(GGML_USE_HIP)
             // Workaround for https://github.com/ROCm/ROCR-Runtime/issues/285
             for (std::pair<CUdeviceptr, size_t> & mapping : mappings) {
@@ -765,6 +776,10 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
             CU_CHECK(cuMemUnmap(pool_addr, pool_size));
 #endif
             CU_CHECK(cuMemAddressFree(pool_addr, max_size));
+            if (path_stats) {
+                GGML_LOG_INFO(GGML_CUDA_NAME " path-stats vmm-pool event=destroy_complete context=%llu device=%d physical_device=%d stream=%d pool_size_bytes=%zu peak_pool_used_bytes=%zu\n",
+                    (unsigned long long) context_id, device, physical_device, stream_no, pool_size, peak_pool_used);
+            }
         }
     }
 
@@ -861,6 +876,10 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
 
             // add to the pool
             pool_size += reserve_size;
+            if (path_stats) {
+                GGML_LOG_INFO(GGML_CUDA_NAME " path-stats vmm-pool event=growth context=%llu device=%d physical_device=%d stream=%d growth_bytes=%zu pool_size_bytes=%zu pool_used_bytes=%zu granularity_bytes=%zu max_virtual_bytes=%zu\n",
+                    (unsigned long long) context_id, device, physical_device, stream_no, reserve_size, pool_size, pool_used, granularity, max_size);
+            }
 
             //printf("cuda pool[%d]: size increased to %llu MB (reserved %llu MB)\n",
             //       device, (unsigned long long) (pool_size/1024/1024),
@@ -872,6 +891,9 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
         void * ptr = (void *) ((CUdeviceptr)((char *)(pool_addr) + pool_used));
         *actual_size = size;
         pool_used += size;
+        if (path_stats && pool_used > peak_pool_used) {
+            peak_pool_used = pool_used;
+        }
 
 #ifdef DEBUG_CUDA_MALLOC
         printf("cuda pool[%d]: allocated %llu bytes at %llx\n", device, (unsigned long long) size, ptr);
@@ -939,7 +961,7 @@ std::unique_ptr<ggml_cuda_pool> ggml_backend_cuda_context::new_pool_for_device(g
 #if defined(GGML_USE_VMM) && !defined(GGML_CUDA_NO_POOL_VMM)
         if (ggml_cuda_info().devices[device].vmm) {
             pool_kind = "temporary-vmm";
-            pool.reset(new ggml_cuda_pool_vmm(device));
+            pool.reset(new ggml_cuda_pool_vmm(device, stream_no, ctx.diagnostic_id));
         } else
 #endif
         {
@@ -985,8 +1007,11 @@ std::unique_ptr<ggml_cuda_pool> ggml_backend_cuda_context::new_pool_for_device(g
     return pool;
 }
 
+static std::atomic<uint64_t> ggml_cuda_context_diagnostic_id{0};
+
 ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :
     device(device),
+    diagnostic_id(++ggml_cuda_context_diagnostic_id),
     name(GGML_CUDA_NAME + std::to_string(device)),
     concurrent_stream_context(std::make_unique<ggml_cuda_stream_context>()) {
 }
