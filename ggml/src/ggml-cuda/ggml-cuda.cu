@@ -1011,6 +1011,7 @@ static std::atomic<uint64_t> ggml_cuda_context_diagnostic_id{0};
 
 ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :
     device(device),
+    physical_device(ggml_cuda_get_physical_device(device)),
     diagnostic_id(++ggml_cuda_context_diagnostic_id),
     path_stats(ggml_cuda_env_flag("GGML_CUDA_PATH_STATS")),
     name(GGML_CUDA_NAME + std::to_string(device)),
