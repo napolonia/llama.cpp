@@ -325,7 +325,7 @@ static ggml_cuda_device_info ggml_cuda_init() {
             const DWORD length = GetEnvironmentVariableW(L"ProgramW6432", &path[0], size);
             if (length > 0 && length < size) {
                 path.resize(length);
-                path += L"\\NVIDIA Corporation\\NVSMI\\nvml.dll";
+                path += L"\\NVIDIA Corporation\\NVSMI\nvml.dll";
                 if (fs::path(path).is_absolute()) {
                     library.reset(LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS));
                 }
@@ -978,7 +978,7 @@ std::unique_ptr<ggml_cuda_pool> ggml_backend_cuda_context::new_pool_for_device(g
         GGML_LOG_INFO(
             GGML_CUDA_NAME " path-stats pool device=%d physical_device=%d stream=%d selected=%s "
             "cc=%d build_vmm=%d no_pool_vmm=%d no_model_vmm=%d "
-            "force_cublas=%d force_mmq=%d pool_debug=%d pool_stats=%d\\n",
+            "force_cublas=%d force_mmq=%d pool_debug=%d pool_stats=%d\n",
             device, physical_device, stream_no, pool_kind, cc, build_vmm, no_pool_vmm, no_model_vmm,
             force_cublas, force_mmq, debug_pool, ggml_cuda_env_flag("GGML_CUDA_POOL_STATS"));
     }
@@ -2593,7 +2593,7 @@ static void ggml_cuda_log_matmul_route(
     GGML_LOG_INFO(
         GGML_CUDA_NAME " path-stats matmul device=%d cc=%d route=%s "
         "src0=%s[%lld,%lld,%lld,%lld] src1=%s[%lld,%lld,%lld,%lld] dst=%s "
-        "detail=%s\\n",
+        "detail=%s\n",
         device, cc, route,
         ggml_type_name(src0->type),
         (long long) src0->ne[0], (long long) src0->ne[1], (long long) src0->ne[2], (long long) src0->ne[3],
