@@ -752,12 +752,12 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
     std::vector<std::pair<CUdeviceptr, size_t>> mappings;
 #endif
 
-    explicit ggml_cuda_pool_vmm(int device, int stream_no, uint64_t context_id) :
+    explicit ggml_cuda_pool_vmm(int device, int stream_no, uint64_t context_id, bool path_stats) :
         device(device),
         physical_device(ggml_cuda_get_physical_device(device)),
         stream_no(stream_no),
         context_id(context_id),
-        path_stats(ggml_cuda_env_flag("GGML_CUDA_PATH_STATS")),
+        path_stats(path_stats),
         granularity(ggml_cuda_info().devices[device].vmm_granularity) {
     }
 
@@ -961,7 +961,7 @@ std::unique_ptr<ggml_cuda_pool> ggml_backend_cuda_context::new_pool_for_device(g
 #if defined(GGML_USE_VMM) && !defined(GGML_CUDA_NO_POOL_VMM)
         if (ggml_cuda_info().devices[device].vmm) {
             pool_kind = "temporary-vmm";
-            pool.reset(new ggml_cuda_pool_vmm(device, stream_no, ctx.diagnostic_id));
+            pool.reset(new ggml_cuda_pool_vmm(device, stream_no, ctx.diagnostic_id, ctx.path_stats));
         } else
 #endif
         {
