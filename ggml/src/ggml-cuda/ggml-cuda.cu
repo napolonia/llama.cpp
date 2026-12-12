@@ -926,16 +926,63 @@ struct ggml_cuda_pool_debug : public ggml_cuda_pool {
 
 std::unique_ptr<ggml_cuda_pool> ggml_backend_cuda_context::new_pool_for_device(ggml_backend_cuda_context & ctx,
                                                                                int                         device,
-                                                                               [[maybe_unused]] int        stream_no) {
-    if (ggml_cuda_pool_debug_enabled()) {
-        return std::unique_ptr<ggml_cuda_pool>(new ggml_cuda_pool_debug(device));
-    }
+                                                                               int                         stream_no) {
+    const bool debug_pool = ggml_cuda_pool_debug_enabled();
+    const bool path_stats = ggml_cuda_env_flag("GGML_CUDA_PATH_STATS");
+    const char * pool_kind = "legacy";
+    std::unique_ptr<ggml_cuda_pool> pool;
+
+    if (debug_pool) {
+        pool_kind = "debug";
+        pool.reset(new ggml_cuda_pool_debug(device));
+    } else {
 #if defined(GGML_USE_VMM) && !defined(GGML_CUDA_NO_POOL_VMM)
-    if (ggml_cuda_info().devices[device].vmm) {
-        return std::unique_ptr<ggml_cuda_pool>(new ggml_cuda_pool_vmm(device));
+        if (ggml_cuda_info().devices[device].vmm) {
+            pool_kind = "temporary-vmm";
+            pool.reset(new ggml_cuda_pool_vmm(device));
+        } else
+#endif
+        {
+            pool.reset(new ggml_cuda_pool_leg(ctx, device));
+        }
     }
-#endif // defined(GGML_USE_VMM) && !defined(GGML_CUDA_NO_POOL_VMM)
-    return std::unique_ptr<ggml_cuda_pool>(new ggml_cuda_pool_leg(ctx, device));
+
+    if (path_stats) {
+        const int physical_device = ggml_cuda_get_physical_device(device);
+        const int cc = ggml_cuda_info().devices[device].cc;
+#if defined(GGML_USE_VMM)
+        constexpr int build_vmm = 1;
+#else
+        constexpr int build_vmm = 0;
+#endif
+#if defined(GGML_CUDA_NO_POOL_VMM)
+        constexpr int no_pool_vmm = 1;
+#else
+        constexpr int no_pool_vmm = 0;
+#endif
+#if defined(GGML_CUDA_NO_VMM)
+        constexpr int no_model_vmm = 1;
+#else
+        constexpr int no_model_vmm = 0;
+#endif
+#if defined(GGML_CUDA_FORCE_CUBLAS)
+        constexpr int force_cublas = 1;
+#else
+        constexpr int force_cublas = 0;
+#endif
+#if defined(GGML_CUDA_FORCE_MMQ)
+        constexpr int force_mmq = 1;
+#else
+        constexpr int force_mmq = 0;
+#endif
+        GGML_LOG_INFO(
+            GGML_CUDA_NAME " path-stats pool device=%d physical_device=%d stream=%d selected=%s "
+            "cc=%d build_vmm=%d no_pool_vmm=%d no_model_vmm=%d "
+            "force_cublas=%d force_mmq=%d pool_debug=%d pool_stats=%d\\n",
+            device, physical_device, stream_no, pool_kind, cc, build_vmm, no_pool_vmm, no_model_vmm,
+            force_cublas, force_mmq, debug_pool, ggml_cuda_env_flag("GGML_CUDA_POOL_STATS"));
+    }
+    return pool;
 }
 
 ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :
@@ -2521,12 +2568,47 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
     }
 }
 
+// Opt-in dispatch telemetry. Log the first occurrence of each route per logical CUDA device.
+static void ggml_cuda_log_matmul_route(
+        const int device,
+        const int route_id,
+        const char * route,
+        const ggml_tensor * src0,
+        const ggml_tensor * src1,
+        const ggml_tensor * dst,
+        const char * detail = "") {
+    if (!ggml_cuda_env_flag("GGML_CUDA_PATH_STATS")) {
+        return;
+    }
+
+    static std::atomic<uint32_t> seen[GGML_CUDA_MAX_DEVICES] = {};
+    GGML_ASSERT(device >= 0 && device < GGML_CUDA_MAX_DEVICES);
+    GGML_ASSERT(route_id >= 0 && route_id < 32);
+    const uint32_t bit = 1u << route_id;
+    if (seen[device].fetch_or(bit, std::memory_order_relaxed) & bit) {
+        return;
+    }
+
+    const int cc = ggml_cuda_info().devices[device].cc;
+    GGML_LOG_INFO(
+        GGML_CUDA_NAME " path-stats matmul device=%d cc=%d route=%s "
+        "src0=%s[%lld,%lld,%lld,%lld] src1=%s[%lld,%lld,%lld,%lld] dst=%s "
+        "detail=%s\\n",
+        device, cc, route,
+        ggml_type_name(src0->type),
+        (long long) src0->ne[0], (long long) src0->ne[1], (long long) src0->ne[2], (long long) src0->ne[3],
+        ggml_type_name(src1->type),
+        (long long) src1->ne[0], (long long) src1->ne[1], (long long) src1->ne[2], (long long) src1->ne[3],
+        ggml_type_name(dst->type), detail);
+}
+
 // returns true if a scaled matmul applied its weight scale in-kernel (mmvq/mmq epilogue or cuBLASLt fp8 fold),
 // so the caller can skip the separate ggml_cuda_op_mul_mat_scale pass
 static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     GGML_TENSOR_BINARY_OP_LOCALS
 
     if (ggml_cuda_op_mul_mat_use_fwht(dst) && ggml_cuda_op_fwht(ctx, src1, dst)) {
+        ggml_cuda_log_matmul_route(ctx.device, 0, "fwht-prepass", src0, src1, dst);
         return false;
     }
 
@@ -2546,6 +2628,8 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         && ggml_nbytes(src0) != ggml_backend_buffer_get_alloc_size(src0->buffer, src0) && src0->view_src;
     // MMVQ, MMQ and MMVF (BF16 and FP8 weights) also read a BF16 src1, MMF only an F32 src1
     if (bad_padding_clear || (src1->type != GGML_TYPE_F32 && src1->type != GGML_TYPE_BF16) || dst->type != GGML_TYPE_F32) {
+        ggml_cuda_log_matmul_route(ctx.device, 1, "cublas-early", src0, src1, dst,
+            bad_padding_clear ? "unsafe-padding-or-view" : "unsupported-src1-or-dst-type");
         ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
         return false;
     }
@@ -2556,6 +2640,7 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     if (ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne11, /*mul_mat_id =*/ false)) {
         // The custom vector kernel can be used over batched cuBLAS GEMM.
         // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
+        ggml_cuda_log_matmul_route(ctx.device, 2, "mmvf", src0, src1, dst);
         ggml_cuda_mul_mat_vec_f(ctx, src0, src1, nullptr, dst);
         return false;
     }
@@ -2570,10 +2655,12 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         dst_vec.nb[1] = dst_vec.nb[0]*ne11;
         dst_vec.nb[2] = dst_vec.nb[1];
         dst_vec.nb[3] = dst_vec.nb[1];
+        ggml_cuda_log_matmul_route(ctx.device, 3, "mmvf-transposed", src0, src1, dst);
         ggml_cuda_mul_mat_vec_f(ctx, src1, src0, nullptr, &dst_vec);
         return false;
     }
     if (src1->type == GGML_TYPE_F32 && ggml_cuda_should_use_mmf(src0->type, cc, warp_size, src0->ne, src0->nb, ne11, /*mul_mat_id =*/ false)) {
+        ggml_cuda_log_matmul_route(ctx.device, 4, "mmf", src0, src1, dst);
         ggml_cuda_mul_mat_f(ctx, src0, src1, nullptr, dst);
         return false;
     }
@@ -2581,14 +2668,17 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, nullptr, dst, cc);
     if (!use_mmq_few && ggml_cuda_should_use_mmvq(src0->type, cc, ne11)) {
         const bool fold = scale_fold && ggml_cuda_should_fuse_mul_mat_vec_q(dst);
+        ggml_cuda_log_matmul_route(ctx.device, 5, "mmvq", src0, src1, dst);
         ggml_cuda_mul_mat_vec_q(ctx, src0, src1, nullptr, dst, fold ? &fusion : nullptr);
         return fold;
     }
     if (use_mmq_few) {
+        ggml_cuda_log_matmul_route(ctx.device, 6, "mmq-few", src0, src1, dst);
         ggml_cuda_mul_mat_q_few(ctx, src0, src1, nullptr, dst, scale_fold ? &fusion : nullptr);
         return scale_fold;
     }
     if (ggml_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0)) {
+        ggml_cuda_log_matmul_route(ctx.device, 7, "mmq", src0, src1, dst);
         ggml_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst, scale_fold ? &fusion : nullptr);
         return scale_fold;
     }
@@ -2596,9 +2686,11 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         const ggml_tensor * w_scale      = ggml_get_src_scale(dst, 0);
         const ggml_tensor * weight_scale = w_scale && ggml_nelements(w_scale) == 1 ? w_scale : nullptr;
         if (ggml_cuda_mul_mat_fp8(ctx, src0, src1, dst, weight_scale)) {
+            ggml_cuda_log_matmul_route(ctx.device, 8, "fp8", src0, src1, dst);
             return weight_scale != nullptr;
         }
     }
+    ggml_cuda_log_matmul_route(ctx.device, 9, "cublas-final", src0, src1, dst);
     ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
     return false;
 }
