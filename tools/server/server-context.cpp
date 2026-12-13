@@ -114,12 +114,15 @@ static void server_log_device_memory_snapshot(
 static void server_emit_diagnostic_snapshot(
         const char * phase,
         llama_context * ctx,
-        const std::function<void(const json &)> & sink) {
+        const std::function<void(const json &)> & sink,
+        bool context_already_synchronized = false) {
     if (sink == nullptr || ctx == nullptr) {
         return;
     }
 
-    llama_synchronize(ctx);
+    if (!context_already_synchronized) {
+        llama_synchronize(ctx);
+    }
     const auto monotonic_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()
     ).count();
@@ -5134,7 +5137,7 @@ private:
                 }
             }
             if (has_output && diagnostic_batch_isolated && diagnostic_sink) {
-                server_emit_diagnostic_snapshot("output_decode_batch", ctx_tgt, diagnostic_sink);
+                server_emit_diagnostic_snapshot("output_decode_batch", ctx_tgt, diagnostic_sink, true);
             }
         }
 
