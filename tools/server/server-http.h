@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 #include <cstdint>
+#include "json.h"
 #include <unordered_map>
 
 struct common_params;
@@ -54,6 +55,9 @@ struct server_http_req {
     std::string body;
     std::map<std::string, uploaded_file> files; // used for file uploads (form data)
     const std::function<bool()> & should_stop;
+    // Private worker IPC correlation and opt-in diagnostic event sink.
+    uint64_t ipc_request_id = 0;
+    std::function<void(const json &)> diagnostic_sink;
 
     std::string get_param(const std::string & key, const std::string & def = "") const {
         auto it = params.find(key);
