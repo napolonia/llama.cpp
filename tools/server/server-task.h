@@ -166,6 +166,10 @@ struct task_result_state {
 struct server_task {
     int id = -1; // to be filled by server_queue
 
+    // Private worker IPC correlation; zero means this is not an IPC-owned request.
+    uint64_t ipc_request_id = 0;
+    std::function<void(const json &)> diagnostic_sink;
+
     // TODO @ngxson : remove this field and implement a mapping task_id -> idx in the response_reader
     size_t index = 0; // used when there are multiple prompts (batch request)
 
@@ -323,6 +327,8 @@ struct server_task {
 
         copy.id        = id_child;
         copy.id_parent = id_parent;
+        copy.ipc_request_id = ipc_request_id;
+        copy.diagnostic_sink = diagnostic_sink;
         copy.params    = params;
         copy.type      = type;
         copy.tokens    = tokens.clone();
