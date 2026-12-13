@@ -57,7 +57,7 @@ struct server_http_req {
     const std::function<bool()> & should_stop;
     // Private worker IPC correlation and opt-in diagnostic event sink.
     uint64_t ipc_request_id = 0;
-    std::function<void(const json &)> diagnostic_sink;
+    std::function<void(const common_json &)> diagnostic_sink;
 
     std::string get_param(const std::string & key, const std::string & def = "") const {
         auto it = params.find(key);
