@@ -345,6 +345,12 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     }
 
     const bool is_completion = command == "completion" || command == "chat_completion";
+    if (payload.contains("diagnostics") && !payload["diagnostics"].is_boolean()) {
+        response = ipc_error("invalid_payload", "Completion 'diagnostics' must be a boolean.");
+        response["id"] = request_id;
+        return true;
+    }
+    const bool diagnostics_enabled = is_completion && payload.value("diagnostics", false);
     const uint64_t active_request_id = request_id.get<uint64_t>();
     std::function<bool()> should_stop = [this, active_request_id]() {
         if (stopping.load() || peer_closed()) {
@@ -361,6 +367,15 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
         payload.dump(),
         {},
         should_stop,
+        active_request_id,
+        diagnostics_enabled ? std::function<void(const json &)>([this, request_id](const json & data) {
+            write_frame({
+                {"version", IPC_PROTOCOL_VERSION},
+                {"id", request_id},
+                {"event", "diagnostic"},
+                {"data", data},
+            });
+        }) : std::function<void(const json &)>{},
     };
 
     server_http_res_ptr http_response;
