@@ -39,6 +39,11 @@
 #include <random>
 #include <utility>
 #include <fstream>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 // fix problem with std::min and std::max
 #if defined(_WIN32)
@@ -103,6 +108,61 @@ static void server_log_device_memory_snapshot(
             used_bytes / MIB,
             total_bytes / MIB
         );
+    }
+}
+
+static void server_emit_diagnostic_snapshot(
+        const char * phase,
+        llama_context * ctx,
+        const std::function<void(const json &)> & sink) {
+    if (sink == nullptr || ctx == nullptr) {
+        return;
+    }
+
+    llama_synchronize(ctx);
+    const auto monotonic_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()
+    ).count();
+    const auto timestamp_unix_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+    ).count();
+#ifdef _WIN32
+    const int64_t pid = static_cast<int64_t>(_getpid());
+#else
+    const int64_t pid = static_cast<int64_t>(getpid());
+#endif
+
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        ggml_backend_dev_t device = ggml_backend_dev_get(i);
+        const auto type = ggml_backend_dev_type(device);
+        if (type != GGML_BACKEND_DEVICE_TYPE_GPU &&
+            type != GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            continue;
+        }
+
+        ggml_backend_dev_props props = {};
+        ggml_backend_dev_get_props(device, &props);
+        const size_t free_bytes = props.memory_free;
+        const size_t total_bytes = props.memory_total;
+        const char * pci_bus_id = props.device_id;
+        // The CUDA backend exposes PCI bus identity here, not a CUDA UUID.
+        // Do not emit an ambiguous device identifier under a different name.
+        if (total_bytes == 0 || pci_bus_id == nullptr ||
+            std::strchr(pci_bus_id, ':') == nullptr ||
+            std::strchr(pci_bus_id, '.') == nullptr ||
+            free_bytes > total_bytes) {
+            continue;
+        }
+
+        sink({
+            {"phase", phase},
+            {"monotonic_ns", monotonic_ns},
+            {"timestamp_unix_ns", timestamp_unix_ns},
+            {"cuda_free_bytes", free_bytes},
+            {"cuda_total_bytes", total_bytes},
+            {"device_pci_bus_id", pci_bus_id},
+            {"pid", pid},
+        });
     }
 }
 
@@ -5049,6 +5109,32 @@ private:
             // optional sample at the existing sync boundary and do not synchronize twice.
             if (has_output && server_memory_decode_batch_snapshot_enabled()) {
                 server_log_device_memory_snapshot("inference-after-output-decode-batch", ctx_tgt, true);
+            }
+
+            // Only attribute a device-wide sample when every currently processing
+            // slot belongs to the same diagnostic-enabled IPC request. This avoids
+            // assigning a mixed concurrent batch to the wrong request.
+            std::function<void(const json &)> diagnostic_sink;
+            uint64_t diagnostic_request_id = 0;
+            bool diagnostic_batch_isolated = true;
+            for (const auto & active_slot : slots) {
+                if (!active_slot.is_processing() || active_slot.task == nullptr) {
+                    continue;
+                }
+                if (!active_slot.task->diagnostic_sink) {
+                    diagnostic_batch_isolated = false;
+                    break;
+                }
+                if (diagnostic_request_id == 0) {
+                    diagnostic_request_id = active_slot.task->ipc_request_id;
+                    diagnostic_sink = active_slot.task->diagnostic_sink;
+                } else if (diagnostic_request_id != active_slot.task->ipc_request_id) {
+                    diagnostic_batch_isolated = false;
+                    break;
+                }
+            }
+            if (has_output && diagnostic_batch_isolated && diagnostic_sink) {
+                server_emit_diagnostic_snapshot("output_decode_batch", ctx_tgt, diagnostic_sink);
             }
         }
 
