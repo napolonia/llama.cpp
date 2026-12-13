@@ -138,8 +138,9 @@ static void server_emit_diagnostic_snapshot(
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         ggml_backend_dev_t device = ggml_backend_dev_get(i);
         const auto type = ggml_backend_dev_type(device);
-        if (type != GGML_BACKEND_DEVICE_TYPE_GPU &&
-            type != GGML_BACKEND_DEVICE_TYPE_IGPU) {
+        const char * backend_name = ggml_backend_dev_name(device);
+        if (type != GGML_BACKEND_DEVICE_TYPE_GPU ||
+            backend_name == nullptr || std::strncmp(backend_name, "CUDA", 4) != 0) {
             continue;
         }
 
