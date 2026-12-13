@@ -359,12 +359,14 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
         std::lock_guard<std::mutex> lock(cancellation_mutex);
         return cancelled_request_ids.count(active_request_id) != 0;
     };
+    json http_payload = payload;
+    http_payload.erase("diagnostics");
     server_http_req http_request {
         {},
         {},
         path,
         "",
-        payload.dump(),
+        http_payload.dump(),
         {},
         should_stop,
         active_request_id,
