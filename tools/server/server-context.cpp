@@ -159,6 +159,7 @@ static void server_emit_diagnostic_snapshot(
         }
 
         sink({
+            {"schema_version", 1},
             {"phase", phase},
             {"monotonic_ns", monotonic_ns},
             {"timestamp_unix_ns", timestamp_unix_ns},
@@ -1064,7 +1065,16 @@ static int encode_mtmd_chunk(const server_slot & slot, mtmd::batch_ptr & mbatch,
         return -1;
     }
 
-    // Capture one synchronized device-wide sample after the first successful multimodal encode.
+    // Attribute the synchronized post-encode sample to this exact IPC request.
+    if (slot.task != nullptr && slot.task->diagnostic_sink) {
+        server_emit_diagnostic_snapshot(
+            "mtmd_encode",
+            slot.ctx_tgt,
+            slot.task->diagnostic_sink
+        );
+    }
+
+    // Retain the process-level first-encode log for ordinary diagnostics.
     static std::atomic<bool> first_encode_snapshot_logged = false;
     bool expected = false;
     if (first_encode_snapshot_logged.compare_exchange_strong(expected, true)) {
@@ -5724,6 +5734,12 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
     res->set_req(&req); // will also set spipe if needed
 
+    if (req.diagnostic_sink) {
+        server_emit_diagnostic_snapshot(
+            "request_start", ctx_server.ctx_tgt, req.diagnostic_sink
+        );
+    }
+
     if (!ctx_server.has_cap_chat()) {
         res->error(format_error_response("this server does not support chat/completions", ERROR_TYPE_NOT_SUPPORTED));
         return res;
@@ -5810,9 +5826,19 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         if (all_results.is_terminated) {
             return res; // connection is closed
         } else if (all_results.error) {
+            if (req.diagnostic_sink) {
+                server_emit_diagnostic_snapshot(
+                    "request_end", ctx_server.ctx_tgt, req.diagnostic_sink
+                );
+            }
             res->error(all_results.error->to_json());
             return res;
         } else {
+            if (req.diagnostic_sink) {
+                server_emit_diagnostic_snapshot(
+                    "request_end", ctx_server.ctx_tgt, req.diagnostic_sink
+                );
+            }
             json arr = json::array();
             for (auto & res : all_results.results) {
                 GGML_ASSERT(dynamic_cast<server_task_result_cmpl_final*>(res.get()) != nullptr);
@@ -5855,6 +5881,11 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         }
 
         if (first_result->is_error()) {
+            if (req.diagnostic_sink) {
+                server_emit_diagnostic_snapshot(
+                    "request_end", ctx_server.ctx_tgt, req.diagnostic_sink
+                );
+            }
             res->error(first_result->to_json());
             return res;
         }
@@ -5878,7 +5909,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         }
         res->status = 200;
         res->content_type = "text/event-stream";
-        res->set_next([res_this = res.get(), res_type, sse_ping_interval](std::string & output) -> bool {
+        res->set_next([
+            res_this = res.get(),
+            res_type,
+            sse_ping_interval,
+            diagnostic_sink = req.diagnostic_sink,
+            diagnostic_ctx = ctx_server.ctx_tgt
+        ](std::string & output) -> bool {
             static auto format_error = [](task_response_type res_type, const json & res_json) {
                 if (res_type == TASK_RESPONSE_TYPE_ANTHROPIC) {
                     return format_anthropic_sse({
@@ -5923,6 +5960,11 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                             break;
                     }
                     SRV_DBG("%s", "all results received, terminating stream\n");
+                    if (diagnostic_sink) {
+                        server_emit_diagnostic_snapshot(
+                            "request_end", diagnostic_ctx, diagnostic_sink
+                        );
+                    }
                     return false; // no more data, terminate
                 }
 
@@ -5957,6 +5999,11 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                     json res_json = result->to_json();
                     output = format_error(res_type, res_json);
                     SRV_DBG("%s", "error received during streaming, terminating stream\n");
+                    if (diagnostic_sink) {
+                        server_emit_diagnostic_snapshot(
+                            "request_end", diagnostic_ctx, diagnostic_sink
+                        );
+                    }
                     return false; // terminate on error
                 } else {
                     GGML_ASSERT(
