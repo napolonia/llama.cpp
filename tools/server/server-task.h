@@ -3,6 +3,8 @@
 #include "common.h"
 #include "llama.h"
 
+#include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_set>
 #include <list>
