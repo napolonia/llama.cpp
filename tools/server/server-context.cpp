@@ -5675,6 +5675,8 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             server_task task = server_task(type);
 
             task.id = rd.get_new_id();
+            task.ipc_request_id = req.ipc_request_id;
+            task.diagnostic_sink = req.diagnostic_sink;
 
             task.tokens = std::move(inputs[i]);
             task.params = server_schema::eval_llama_cmpl_schema(
