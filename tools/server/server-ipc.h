@@ -7,8 +7,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 struct server_context;
 struct server_routes;
@@ -27,6 +31,14 @@ public:
     bool announce_ready();
     void stop();
     void join();
+
+    // Logical-turn state is registered by the native turn dispatcher. Keeping
+    // this API on the IPC context lets the independent reader accept Tool
+    // outcomes while a turn dispatcher waits for them.
+    bool begin_turn(const std::string & turn_id, uint64_t request_id, std::string & error);
+    bool register_tool_calls(const std::string & turn_id, const std::vector<std::string> & tool_call_ids, std::string & error);
+    bool wait_for_tool_results(const std::string & turn_id, const std::vector<std::string> & tool_call_ids, std::vector<json> & results, std::string & error);
+    void end_turn(const std::string & turn_id);
 
 private:
     bool read_frame(json & message);
@@ -47,6 +59,13 @@ private:
     std::thread control_thread;
     std::mutex write_mutex;
     std::mutex cancellation_mutex;
+    struct pending_turn {
+        uint64_t request_id = 0;
+        std::unordered_map<std::string, std::optional<json>> tool_results;
+    };
+    std::mutex turn_mutex;
+    std::condition_variable turn_condition;
+    std::unordered_map<std::string, pending_turn> pending_turns;
     std::unordered_set<uint64_t> cancelled_request_ids;
     std::unordered_set<uint64_t> active_request_ids;
     std::mutex active_mutex;
