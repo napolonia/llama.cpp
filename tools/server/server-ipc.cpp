@@ -549,7 +549,11 @@ bool server_ipc_context::dispatch_model_turn(
                         stream_error = "Native SSE accumulator returned an invalid Tool-call batch.";
                         return false;
                     }
-                    round_tool_calls = event["tool_calls"].get<std::vector<json>>();
+                    round_tool_calls.clear();
+                    round_tool_calls.reserve(event["tool_calls"].size());
+                    for (size_t i = 0; i < event["tool_calls"].size(); ++i) {
+                        round_tool_calls.push_back(event["tool_calls"][i]);
+                    }
                     std::vector<std::string> ids;
                     ids.reserve(round_tool_calls.size());
                     for (const auto & call : round_tool_calls) {
