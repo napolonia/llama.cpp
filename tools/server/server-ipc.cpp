@@ -429,6 +429,10 @@ bool server_ipc_context::dispatch_model_turn(
 
     const std::string turn_id = payload["turn_id"].get<std::string>();
     const uint64_t active_request_id = request_id.get<uint64_t>();
+    SRV_DBG("CHAT_TRACE request=%llu turn=%s stage=llama_ipc_received payload=%s",
+            static_cast<unsigned long long>(active_request_id),
+            turn_id.c_str(),
+            payload.dump().c_str());
     std::string turn_error;
     if (!begin_turn(turn_id, active_request_id, turn_error)) {
         response = ipc_error("turn_registration_failed", turn_error);
@@ -478,6 +482,12 @@ bool server_ipc_context::dispatch_model_turn(
     generation["messages"] = messages;
     generation["tools"] = tools;
     generation["stream"] = true;
+    SRV_DBG("CHAT_TRACE request=%llu turn=%s stage=llama_generation_input messages=%s tools=%s generation=%s",
+            static_cast<unsigned long long>(active_request_id),
+            turn_id.c_str(),
+            messages.dump().c_str(),
+            tools.dump().c_str(),
+            generation.dump().c_str());
 
     for (;;) {
         if (should_stop()) {
@@ -488,6 +498,10 @@ bool server_ipc_context::dispatch_model_turn(
             return false;
         }
 
+        SRV_DBG("CHAT_TRACE request=%llu turn=%s stage=llama_http_request body=%s",
+                static_cast<unsigned long long>(active_request_id),
+                turn_id.c_str(),
+                generation.dump().c_str());
         server_http_req http_request{
             {}, {}, "/v1/chat/completions", "", generation.dump(), {},
             should_stop, active_request_id, {},
@@ -628,6 +642,18 @@ bool server_ipc_context::dispatch_model_turn(
             make_error("incomplete_stream", "Native model-turn stream ended without a round-completion event.");
             return true;
         }
+        SRV_DBG("CHAT_TRACE request=%llu turn=%s stage=llama_round_complete finish_reason=%s text_bytes=%zu tool_calls=%zu",
+                static_cast<unsigned long long>(active_request_id),
+                turn_id.c_str(),
+                finish_reason.c_str(),
+                round_text.size(),
+                round_tool_calls.size());
+        for (const auto & call : round_tool_calls) {
+            SRV_DBG("CHAT_TRACE request=%llu turn=%s stage=llama_structured_tool_call call=%s",
+                    static_cast<unsigned long long>(active_request_id),
+                    turn_id.c_str(),
+                    call.dump().c_str());
+        }
 
         if (!round_tool_calls.empty()) {
             json assistant_tool_calls = json::array();
@@ -726,6 +752,9 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     }
 
     if (command == "tool_result") {
+        SRV_DBG("CHAT_TRACE request=%llu stage=llama_tool_result_received payload=%s",
+                static_cast<unsigned long long>(request_id.get<uint64_t>()),
+                payload.dump().c_str());
         if (!payload.contains("turn_id") || !payload["turn_id"].is_string()
                 || payload["turn_id"].get<std::string>().empty()
                 || !payload.contains("tool_call_id") || !payload["tool_call_id"].is_string()
