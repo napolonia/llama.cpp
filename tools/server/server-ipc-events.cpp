@@ -1,6 +1,5 @@
 #include "server-ipc-events.h"
 
-#include <sstream>
 #include <utility>
 
 bool server_ipc_sse_accumulator::feed(
@@ -79,7 +78,7 @@ bool server_ipc_sse_accumulator::process_data(
     data_lines.clear();
 
     if (data == "[DONE]") {
-        saw_done = true;
+        return true;
         return true;
     }
 
