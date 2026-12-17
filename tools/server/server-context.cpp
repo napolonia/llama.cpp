@@ -5751,8 +5751,9 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         std::vector<server_task> tasks;
 
         const auto & prompt = data.at("prompt");
-        // TODO: this log can become very long, put it behind a flag or think about a more compact format
-        //SRV_DBG("Prompt: %s\n", prompt.is_string() ? prompt.get<std::string>().c_str() : prompt.dump(2).c_str());
+        SRV_DBG("CHAT_TRACE request=%llu stage=llama_rendered_prompt prompt=%s",
+                static_cast<unsigned long long>(req.ipc_request_id),
+                prompt.is_string() ? prompt.get<std::string>().c_str() : prompt.dump().c_str());
 
         if (!params.path_prompts_log_dir.empty()) {
             const auto file_path = std::filesystem::path(params.path_prompts_log_dir) / string_format("%012" PRId64 ".txt", ggml_time_ms());
