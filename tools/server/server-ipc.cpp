@@ -2,6 +2,7 @@
 
 #include "server-context.h"
 #include "server-http.h"
+#include "server-ipc-events.h"
 #include "server-common.h"
 
 #include <cstdint>
@@ -405,6 +406,285 @@ bool server_ipc_context::peer_closed() const {
 #endif
 }
 
+
+bool server_ipc_context::dispatch_model_turn(
+        const json & request_id,
+        const json & payload,
+        json & response) {
+    if (!payload.contains("turn_id") || !payload["turn_id"].is_string()
+            || payload["turn_id"].get<std::string>().empty()
+            || !payload.contains("messages") || !payload["messages"].is_array()
+            || (payload.contains("tools") && !payload["tools"].is_array())
+            || (payload.contains("generation") && !payload["generation"].is_object())) {
+        response = ipc_error("invalid_payload",
+                "model_turn requires a non-empty turn_id, messages array, optional tools array, and optional generation object.");
+        response["id"] = request_id;
+        return true;
+    }
+    if (!routes.post_chat_completions) {
+        response = ipc_error("command_unavailable", "The native chat-completion route is unavailable.");
+        response["id"] = request_id;
+        return true;
+    }
+
+    const std::string turn_id = payload["turn_id"].get<std::string>();
+    const uint64_t active_request_id = request_id.get<uint64_t>();
+    std::string turn_error;
+    if (!begin_turn(turn_id, active_request_id, turn_error)) {
+        response = ipc_error("turn_registration_failed", turn_error);
+        response["id"] = request_id;
+        return true;
+    }
+
+    struct turn_cleanup {
+        server_ipc_context * owner;
+        std::string turn_id;
+        uint64_t request_id;
+        ~turn_cleanup() {
+            owner->end_turn(turn_id);
+            std::lock_guard<std::mutex> lock(owner->cancellation_mutex);
+            owner->cancelled_request_ids.erase(request_id);
+        }
+    } cleanup{this, turn_id, active_request_id};
+
+    uint64_t sequence = 0;
+    auto emit_event = [&](json data) -> bool {
+        data["turn_id"] = turn_id;
+        data["sequence"] = ++sequence;
+        return write_frame({
+            {"version", IPC_PROTOCOL_VERSION},
+            {"id", request_id},
+            {"event", "turn_event"},
+            {"data", std::move(data)},
+        });
+    };
+
+    auto make_error = [&](const std::string & code, const std::string & message) {
+        response = ipc_error(code, message);
+        response["id"] = request_id;
+    };
+
+    const std::function<bool()> should_stop = [this, active_request_id]() {
+        if (stopping.load() || peer_closed()) {
+            return true;
+        }
+        std::lock_guard<std::mutex> lock(cancellation_mutex);
+        return cancelled_request_ids.count(active_request_id) != 0;
+    };
+
+    json messages = payload["messages"];
+    const json tools = payload.value("tools", json::array());
+    json generation = payload.value("generation", json::object());
+    generation["messages"] = messages;
+    generation["tools"] = tools;
+    generation["stream"] = true;
+
+    for (;;) {
+        if (should_stop()) {
+            make_error("cancelled", "Logical model turn was cancelled.");
+            return true;
+        }
+        if (!emit_event({{"type", "status"}, {"status", "inference"}})) {
+            return false;
+        }
+
+        server_http_req http_request{
+            {}, {}, "/v1/chat/completions", "", generation.dump(), {},
+            should_stop, active_request_id, {},
+        };
+        server_http_res_ptr http_response;
+        try {
+            http_response = routes.post_chat_completions(http_request);
+        } catch (const std::exception & e) {
+            make_error("worker_exception", e.what());
+            return true;
+        } catch (...) {
+            make_error("worker_exception", "Unknown exception while starting a model-turn inference round.");
+            return true;
+        }
+        if (!http_response) {
+            make_error("empty_response", "Native chat-completion route returned no response.");
+            return true;
+        }
+        if (http_response->status < 200 || http_response->status >= 300) {
+            const int status = http_response->status;
+            const std::string body = http_response->data;
+            http_response->on_complete();
+            const json body_json = json::parse_no_throw(body);
+            std::string message = "Native chat-completion route failed.";
+            if (!body_json.is_discarded() && body_json.is_object()
+                    && body_json.contains("error") && body_json["error"].is_object()
+                    && body_json["error"].contains("message") && body_json["error"]["message"].is_string()) {
+                message = body_json["error"]["message"].get<std::string>();
+            }
+            make_error("inference_error", message + " (HTTP " + std::to_string(status) + ")");
+            return true;
+        }
+        if (!http_response->is_stream()) {
+            http_response->on_complete();
+            make_error("unexpected_response", "Native model-turn inference did not return a stream.");
+            return true;
+        }
+
+        server_ipc_sse_accumulator accumulator;
+        std::string round_text;
+        std::vector<json> round_tool_calls;
+        bool round_complete = false;
+        std::string finish_reason;
+        std::string stream_error;
+
+        auto consume_events = [&](const std::vector<json> & events) -> bool {
+            for (const auto & event : events) {
+                const std::string type = event.value("type", "");
+                if (type == "text_delta" || type == "reasoning_delta") {
+                    const std::string text = event.value("text", "");
+                    if (type == "text_delta") {
+                        round_text += text;
+                    }
+                    if (!emit_event({{"type", type}, {"text", text}})) {
+                        return false;
+                    }
+                } else if (type == "tool_calls") {
+                    if (!event.contains("tool_calls") || !event["tool_calls"].is_array()) {
+                        stream_error = "Native SSE accumulator returned an invalid Tool-call batch.";
+                        return false;
+                    }
+                    round_tool_calls = event["tool_calls"].get<std::vector<json>>();
+                    std::vector<std::string> ids;
+                    ids.reserve(round_tool_calls.size());
+                    for (const auto & call : round_tool_calls) {
+                        if (!call.is_object() || !call.contains("id") || !call["id"].is_string()
+                                || !call.contains("function") || !call["function"].is_object()
+                                || !call["function"].contains("name") || !call["function"]["name"].is_string()
+                                || !call["function"].contains("arguments") || !call["function"]["arguments"].is_object()) {
+                            stream_error = "Native SSE accumulator returned an incomplete Tool call.";
+                            return false;
+                        }
+                        ids.push_back(call["id"].get<std::string>());
+                    }
+                    if (!register_tool_calls(turn_id, ids, stream_error)) {
+                        return false;
+                    }
+                    for (const auto & call : round_tool_calls) {
+                        if (!emit_event({
+                                {"type", "tool_call"},
+                                {"tool_call_id", call["id"]},
+                                {"name", call["function"]["name"]},
+                                {"arguments", call["function"]["arguments"]},
+                            })) {
+                            return false;
+                        }
+                    }
+                } else if (type == "round_complete") {
+                    round_complete = true;
+                    finish_reason = event.value("finish_reason", "");
+                }
+            }
+            return true;
+        };
+
+        std::string chunk;
+        bool stream_ok = true;
+        while (true) {
+            chunk.clear();
+            const bool has_more = http_response->next(chunk);
+            if (!chunk.empty()) {
+                std::vector<json> events;
+                if (!accumulator.feed(chunk, events, stream_error) || !consume_events(events)) {
+                    stream_ok = false;
+                    break;
+                }
+            }
+            if (!has_more) {
+                break;
+            }
+        }
+        if (stream_ok) {
+            std::vector<json> events;
+            stream_ok = accumulator.finish(events, stream_error) && consume_events(events);
+        }
+        http_response->on_complete();
+        http_response.reset();
+
+        if (!stream_ok) {
+            if (should_stop()) {
+                make_error("cancelled", "Logical model turn was cancelled.");
+            } else {
+                make_error("invalid_stream", stream_error.empty()
+                        ? "Native model-turn stream could not be processed."
+                        : stream_error);
+            }
+            return true;
+        }
+        if (should_stop()) {
+            make_error("cancelled", "Logical model turn was cancelled.");
+            return true;
+        }
+        if (!round_complete) {
+            make_error("incomplete_stream", "Native model-turn stream ended without a round-completion event.");
+            return true;
+        }
+
+        if (!round_tool_calls.empty()) {
+            json assistant_tool_calls = json::array();
+            for (const auto & call : round_tool_calls) {
+                assistant_tool_calls.push_back({
+                    {"id", call["id"]},
+                    {"type", "function"},
+                    {"function", {
+                        {"name", call["function"]["name"]},
+                        {"arguments", call["function"]["arguments"].dump()},
+                    }},
+                });
+            }
+            messages.push_back({
+                {"role", "assistant"},
+                {"content", round_text.empty() ? json(nullptr) : json(round_text)},
+                {"tool_calls", std::move(assistant_tool_calls)},
+            });
+
+            if (!emit_event({{"type", "status"}, {"status", "waiting_for_tool_results"}})) {
+                return false;
+            }
+            std::vector<json> results;
+            if (!wait_for_tool_results(turn_id, [&]() {
+                    std::vector<std::string> ids;
+                    ids.reserve(round_tool_calls.size());
+                    for (const auto & call : round_tool_calls) {
+                        ids.push_back(call["id"].get<std::string>());
+                    }
+                    return ids;
+                }(), results, turn_error)) {
+                make_error(should_stop() ? "cancelled" : "tool_result_wait_failed", turn_error);
+                return true;
+            }
+            for (const auto & result : results) {
+                messages.push_back({
+                    {"role", "tool"},
+                    {"tool_call_id", result["tool_call_id"]},
+                    {"content", result["content"]},
+                });
+            }
+            generation["messages"] = messages;
+            continue;
+        }
+
+        response = {
+            {"version", IPC_PROTOCOL_VERSION},
+            {"id", request_id},
+            {"ok", true},
+            {"result", {
+                {"turn_id", turn_id},
+                {"status", "completed"},
+                {"message", {{"role", "assistant"}, {"content", round_text}}},
+                {"usage", json::object()},
+                {"finish_reason", finish_reason},
+            }},
+        };
+        return true;
+    }
+}
+
 bool server_ipc_context::dispatch(const json & request, json & response) {
     if (!request.is_object()
             || !request.contains("version")
@@ -495,6 +775,10 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             {"result", {{"accepted", true}, {"turn_id", turn_id}, {"tool_call_id", tool_call_id}}},
         };
         return true;
+    }
+
+    if (command == "model_turn") {
+        return dispatch_model_turn(request_id, payload, response);
     }
 
     server_http_context::handler_t handler;
