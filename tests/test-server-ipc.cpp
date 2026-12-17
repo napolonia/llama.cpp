@@ -545,7 +545,7 @@ void test_sse_accumulator_reassembles_fragmented_tool_calls() {
         R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"lookup_","arguments":"{\"city\":\""}}]},"finish_reason":null}]})" "\n\n";
     const std::string second =
         R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"weather","arguments":"\"Lisbon"}}]},"finish_reason":null}]})" "\n\n"
-        R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]})" "\n\n"
+        R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"}"}}]},"finish_reason":"tool_calls"}]})" "\n\n"
         "data: [DONE]\n\n";
     for (size_t i = 0; i < first.size(); i += 7) {
         require(accumulator.feed(first.substr(i, 7), events, error), error);
