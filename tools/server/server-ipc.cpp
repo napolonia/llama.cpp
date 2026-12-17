@@ -100,6 +100,18 @@ bool server_ipc_context::wait_for_tool_results(
         const std::vector<std::string> & tool_call_ids,
         std::vector<json> & results,
         std::string & error) {
+    if (tool_call_ids.empty()) {
+        error = "At least one Tool call ID is required when waiting for results.";
+        return false;
+    }
+    std::unordered_set<std::string> unique_ids;
+    for (const auto & id : tool_call_ids) {
+        if (id.empty() || !unique_ids.insert(id).second) {
+            error = "Tool call IDs to await must be non-empty and unique.";
+            return false;
+        }
+    }
+
     std::unique_lock<std::mutex> lock(turn_mutex);
     const auto turn = pending_turns.find(turn_id);
     if (turn == pending_turns.end()) {
@@ -741,6 +753,7 @@ void server_ipc_context::run_control() {
             std::lock_guard<std::mutex> lock(cancellation_mutex);
             cancelled_request_ids.insert(request_id);
         }
+        turn_condition.notify_all();
         SRV_INF("betterVRAMd requested cancellation for inference request %llu\n",
                 static_cast<unsigned long long>(request_id));
     }
