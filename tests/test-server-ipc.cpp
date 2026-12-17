@@ -1,5 +1,6 @@
 #include "server-context.h"
 #include "server-ipc.h"
+#include "server-ipc-events.h"
 
 #include <cerrno>
 #include <chrono>
@@ -534,6 +535,65 @@ void test_shutdown_wakes_turn_wait() {
     require(!wait_succeeded, "shutdown-interrupted logical turn incorrectly resumed");
 }
 
+
+void test_sse_accumulator_reassembles_fragmented_tool_calls() {
+    server_ipc_sse_accumulator accumulator;
+    std::vector<json> events;
+    std::string error;
+    const std::string first =
+        "data: {\\"choices\\":[{\\"delta\\":{\\"content\\":\\"Checking \\"},\\"finish_reason\\":null}]}\\r\\n\\r\\n"
+        "data: {\\"choices\\":[{\\"delta\\":{\\"tool_calls\\":[{\\"index\\":0,\\"id\\":\\"call-1\\",\\"type\\":\\"function\\",\\"function\\":{\\"name\\":\\"lookup_\\",\\"arguments\\":\\"{\\\\"city\\\\":\\"}}}]},\\"finish_reason\\":null}]}\\n\\n";
+    const std::string second =
+        "data: {\\"choices\\":[{\\"delta\\":{\\"tool_calls\\":[{\\"index\\":0,\\"function\\":{\\"name\\":\\"weather\\",\\"arguments\\":\\"Lisbon\\\\"}}]},\\"finish_reason\\":null}]}\\n\\n"
+        "data: {\\"choices\\":[{\\"delta\\":{\\"tool_calls\\":[{\\"index\\":0,\\"function\\":{\\"arguments\\":\\"}\\\\"}}]},\\"finish_reason\\":\\"tool_calls\\"}]}\\n\\n"
+        "data: [DONE]\\n\\n";
+    for (size_t i = 0; i < first.size(); i += 7) {
+        require(accumulator.feed(first.substr(i, 7), events, error), error);
+    }
+    require(events.size() == 1 && events[0].at("type") == "text_delta"
+            && events[0].at("text") == "Checking ",
+            "text delta was not emitted from fragmented SSE input");
+    for (size_t i = 0; i < second.size(); i += 5) {
+        require(accumulator.feed(second.substr(i, 5), events, error), error);
+    }
+    require(events.size() == 3, "Tool-call batch and round completion were not emitted");
+    require(events[1].at("type") == "tool_calls", "complete Tool-call batch event missing");
+    const json & calls = events[1].at("tool_calls");
+    require(calls.size() == 1 && calls[0].at("id") == "call-1"
+            && calls[0].at("function").at("name") == "lookup_weather"
+            && calls[0].at("function").at("arguments").at("city") == "Lisbon",
+            "fragmented Tool-call fields or JSON arguments were not reassembled");
+    require(events[2].at("type") == "round_complete"
+            && events[2].at("finish_reason") == "tool_calls",
+            "round completion event was not preserved");
+}
+
+void test_sse_accumulator_emits_reasoning_and_text_in_order() {
+    server_ipc_sse_accumulator accumulator;
+    std::vector<json> events;
+    std::string error;
+    const std::string stream =
+        "data: {\\"choices\\":[{\\"delta\\":{\\"reasoning_content\\":\\"Think\\",\\"content\\":\\"Answer\\"},\\"finish_reason\\":\\"stop\\"}]}\\n\\n";
+    require(accumulator.feed(stream, events, error), error);
+    require(events.size() == 3, "reasoning, text, and round completion events were not emitted");
+    require(events[0].at("type") == "reasoning_delta"
+            && events[1].at("type") == "text_delta"
+            && events[2].at("type") == "round_complete",
+            "reasoning and text events were not emitted in stream order");
+}
+
+void test_sse_accumulator_rejects_invalid_tool_arguments() {
+    server_ipc_sse_accumulator accumulator;
+    std::vector<json> events;
+    std::string error;
+    const std::string stream =
+        "data: {\\"choices\\":[{\\"delta\\":{\\"tool_calls\\":[{\\"index\\":0,\\"id\\":\\"call-bad\\",\\"function\\":{\\"name\\":\\"bad\\",\\"arguments\\":\\"{not-json\\"}}]},\\"finish_reason\\":\\"tool_calls\\"}]}\\n\\n";
+    require(!accumulator.feed(stream, events, error),
+            "invalid Tool-call JSON arguments were accepted");
+    require(error.find("invalid JSON Tool-call arguments") != std::string::npos,
+            "invalid Tool-call arguments returned an unrelated parser error");
+}
+
 } // namespace
 
 int main() {
@@ -546,6 +606,9 @@ int main() {
         test_tool_result_rejects_unknown_and_duplicate_calls();
         test_turn_wait_wakes_on_cancellation();
         test_shutdown_wakes_turn_wait();
+        test_sse_accumulator_reassembles_fragmented_tool_calls();
+        test_sse_accumulator_emits_reasoning_and_text_in_order();
+        test_sse_accumulator_rejects_invalid_tool_arguments();
     } catch (const std::exception & e) {
         std::cerr << "test-server-ipc failed: " << e.what() << std::endl;
         return 1;
