@@ -169,7 +169,7 @@ bool server_ipc_sse_accumulator::finish_tool_calls(
         const std::string arguments = partial["function"].value("arguments", std::string("{}"));
         json parsed_arguments = json::parse_no_throw(arguments);
         if (parsed_arguments.is_discarded() || !parsed_arguments.is_object()) {
-            error = "Worker chat stream contained invalid JSON Tool-call arguments.";
+            error = "Worker chat stream contained invalid JSON Tool-call arguments: [" + arguments + "]";
             return false;
         }
         complete_calls.push_back({
