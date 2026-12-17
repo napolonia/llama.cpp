@@ -9,6 +9,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_set>
+#include <vector>
 #include <utility>
 
 #ifndef _WIN32
@@ -43,6 +45,134 @@ server_ipc_context::server_ipc_context(int fd_, int cancel_fd_, server_routes & 
 server_ipc_context::~server_ipc_context() {
     stop();
     join();
+}
+
+bool server_ipc_context::begin_turn(const std::string & turn_id, uint64_t request_id, std::string & error) {
+    if (turn_id.empty() || request_id == 0) {
+        error = "A logical turn requires a non-empty turn ID and a non-zero IPC request ID.";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(turn_mutex);
+    if (pending_turns.count(turn_id) != 0) {
+        error = "The logical turn ID is already active.";
+        return false;
+    }
+    pending_turns.emplace(turn_id, pending_turn{request_id, {}});
+    return true;
+}
+
+bool server_ipc_context::register_tool_calls(
+        const std::string & turn_id,
+        const std::vector<std::string> & tool_call_ids,
+        std::string & error) {
+    if (tool_call_ids.empty()) {
+        error = "At least one Tool call ID is required.";
+        return false;
+    }
+    std::unordered_set<std::string> unique_ids;
+    for (const auto & id : tool_call_ids) {
+        if (id.empty() || !unique_ids.insert(id).second) {
+            error = "Tool call IDs must be non-empty and unique within a registration batch.";
+            return false;
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(turn_mutex);
+    const auto turn = pending_turns.find(turn_id);
+    if (turn == pending_turns.end()) {
+        error = "The logical turn is not active.";
+        return false;
+    }
+    for (const auto & id : tool_call_ids) {
+        if (turn->second.tool_results.count(id) != 0) {
+            error = "A Tool call ID is already registered for this logical turn.";
+            return false;
+        }
+    }
+    for (const auto & id : tool_call_ids) {
+        turn->second.tool_results.emplace(id, std::nullopt);
+    }
+    return true;
+}
+
+bool server_ipc_context::wait_for_tool_results(
+        const std::string & turn_id,
+        const std::vector<std::string> & tool_call_ids,
+        std::vector<json> & results,
+        std::string & error) {
+    std::unique_lock<std::mutex> lock(turn_mutex);
+    const auto turn = pending_turns.find(turn_id);
+    if (turn == pending_turns.end()) {
+        error = "The logical turn is not active.";
+        return false;
+    }
+    for (const auto & id : tool_call_ids) {
+        if (turn->second.tool_results.count(id) == 0) {
+            error = "A requested Tool call ID is not registered for this logical turn.";
+            return false;
+        }
+    }
+
+    const uint64_t request_id = turn->second.request_id;
+    turn_condition.wait(lock, [this, &turn_id, &tool_call_ids, request_id]() {
+        if (stopping.load()) {
+            return true;
+        }
+        {
+            std::lock_guard<std::mutex> cancellation_lock(cancellation_mutex);
+            if (cancelled_request_ids.count(request_id) != 0) {
+                return true;
+            }
+        }
+        const auto active_turn = pending_turns.find(turn_id);
+        if (active_turn == pending_turns.end()) {
+            return true;
+        }
+        for (const auto & id : tool_call_ids) {
+            const auto result = active_turn->second.tool_results.find(id);
+            if (result == active_turn->second.tool_results.end() || !result->second.has_value()) {
+                return false;
+            }
+        }
+        return true;
+    });
+
+    if (stopping.load()) {
+        error = "Worker shutdown interrupted the pending Tool-result wait.";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> cancellation_lock(cancellation_mutex);
+        if (cancelled_request_ids.count(request_id) != 0) {
+            error = "Logical turn was cancelled while waiting for Tool results.";
+            return false;
+        }
+    }
+    const auto active_turn = pending_turns.find(turn_id);
+    if (active_turn == pending_turns.end()) {
+        error = "The logical turn ended while waiting for Tool results.";
+        return false;
+    }
+
+    results.clear();
+    results.reserve(tool_call_ids.size());
+    for (const auto & id : tool_call_ids) {
+        const auto result = active_turn->second.tool_results.find(id);
+        if (result == active_turn->second.tool_results.end() || !result->second.has_value()) {
+            error = "A Tool result disappeared before the batch was collected.";
+            return false;
+        }
+        results.push_back(*result->second);
+    }
+    return true;
+}
+
+void server_ipc_context::end_turn(const std::string & turn_id) {
+    {
+        std::lock_guard<std::mutex> lock(turn_mutex);
+        pending_turns.erase(turn_id);
+    }
+    turn_condition.notify_all();
 }
 
 bool server_ipc_context::start() {
@@ -122,6 +252,7 @@ bool server_ipc_context::announce_ready() {
 
 void server_ipc_context::stop() {
     stopping.store(true);
+    turn_condition.notify_all();
 #ifndef _WIN32
     if (fd >= 0) {
         shutdown(fd, SHUT_RDWR);
@@ -296,6 +427,62 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             {"result", {{"status", "stopping"}}},
         };
         return false;
+    }
+
+    if (command == "tool_result") {
+        if (!payload.contains("turn_id") || !payload["turn_id"].is_string()
+                || payload["turn_id"].get<std::string>().empty()
+                || !payload.contains("tool_call_id") || !payload["tool_call_id"].is_string()
+                || payload["tool_call_id"].get<std::string>().empty()
+                || !payload.contains("status") || !payload["status"].is_string()
+                || !payload.contains("content") || !payload["content"].is_string()) {
+            response = ipc_error("invalid_payload", "Tool result requires non-empty turn_id, tool_call_id, status, and string content fields.");
+            response["id"] = request_id;
+            return true;
+        }
+        const std::string turn_id = payload["turn_id"].get<std::string>();
+        const std::string tool_call_id = payload["tool_call_id"].get<std::string>();
+        const std::string status = payload["status"].get<std::string>();
+        if (status != "completed" && status != "denied" && status != "failed") {
+            response = ipc_error("invalid_payload", "Tool result status must be completed, denied, or failed.");
+            response["id"] = request_id;
+            return true;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(turn_mutex);
+            const auto turn = pending_turns.find(turn_id);
+            if (turn == pending_turns.end()) {
+                response = ipc_error("unknown_turn", "The logical turn is not active.");
+                response["id"] = request_id;
+                return true;
+            }
+            const auto pending = turn->second.tool_results.find(tool_call_id);
+            if (pending == turn->second.tool_results.end()) {
+                response = ipc_error("unknown_tool_call", "The Tool call is not pending for this logical turn.");
+                response["id"] = request_id;
+                return true;
+            }
+            if (pending->second.has_value()) {
+                response = ipc_error("duplicate_tool_result", "A result was already accepted for this Tool call.");
+                response["id"] = request_id;
+                return true;
+            }
+            pending->second = json{
+                {"turn_id", turn_id},
+                {"tool_call_id", tool_call_id},
+                {"status", status},
+                {"content", payload["content"]},
+            };
+        }
+        turn_condition.notify_all();
+        response = {
+            {"version", IPC_PROTOCOL_VERSION},
+            {"id", request_id},
+            {"ok", true},
+            {"result", {{"accepted", true}, {"turn_id", turn_id}, {"tool_call_id", tool_call_id}}},
+        };
+        return true;
     }
 
     server_http_context::handler_t handler;
@@ -657,6 +844,7 @@ void server_ipc_context::run() {
     }
 #endif
     stopping.store(true);
+    turn_condition.notify_all();
 #ifndef _WIN32
     if (cancel_fd >= 0) {
         shutdown(cancel_fd, SHUT_RDWR);
