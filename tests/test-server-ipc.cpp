@@ -374,6 +374,164 @@ void test_client_disconnect_stops_active_dispatchers() {
     require(fixture.state->is_completed(9), "client disconnect did not release active dispatcher");
 }
 
+void test_tool_results_are_correlated_and_batch_waits_for_all() {
+    ipc_fixture fixture;
+    std::string error;
+    require(fixture.ipc->begin_turn("turn-batch", 101, error), error);
+    require(fixture.ipc->register_tool_calls("turn-batch", {"call-a", "call-b"}, error), error);
+
+    std::mutex result_mutex;
+    std::condition_variable result_condition;
+    bool wait_completed = false;
+    bool wait_succeeded = false;
+    std::vector<json> results;
+    std::thread waiter([&]() {
+        std::string wait_error;
+        const bool ok = fixture.ipc->wait_for_tool_results(
+            "turn-batch", {"call-a", "call-b"}, results, wait_error);
+        {
+            std::lock_guard<std::mutex> lock(result_mutex);
+            wait_succeeded = ok;
+            wait_completed = true;
+        }
+        result_condition.notify_all();
+    });
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 31}, {"command", "tool_result"},
+        {"payload", {{"turn_id", "turn-batch"}, {"tool_call_id", "call-b"},
+                     {"status", "failed"}, {"content", "second failed"}}},
+    });
+    require(fixture.response_for(31).value("ok", false), "second Tool result was not accepted");
+    {
+        std::lock_guard<std::mutex> lock(result_mutex);
+        require(!wait_completed, "turn resumed before every Tool call in the batch had a result");
+    }
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 32}, {"command", "tool_result"},
+        {"payload", {{"turn_id", "turn-batch"}, {"tool_call_id", "call-a"},
+                     {"status", "completed"}, {"content", "first completed"}}},
+    });
+    require(fixture.response_for(32).value("ok", false), "first Tool result was not accepted");
+    {
+        std::unique_lock<std::mutex> lock(result_mutex);
+        require(result_condition.wait_for(lock, std::chrono::seconds(5), [&]() { return wait_completed; }),
+                "turn did not wake after all Tool results arrived");
+    }
+    waiter.join();
+    require(wait_succeeded, "turn wait failed after all Tool results arrived");
+    require(results.size() == 2, "turn did not receive both Tool results");
+    require(results[0].at("tool_call_id") == "call-a"
+            && results[0].at("status") == "completed"
+            && results[1].at("tool_call_id") == "call-b"
+            && results[1].at("status") == "failed",
+            "Tool results were not returned in the registered call order");
+    fixture.ipc->end_turn("turn-batch");
+    fixture.shutdown_worker(33);
+}
+
+void test_tool_result_rejects_unknown_and_duplicate_calls() {
+    ipc_fixture fixture;
+    std::string error;
+    require(fixture.ipc->begin_turn("turn-validation", 111, error), error);
+    require(fixture.ipc->register_tool_calls("turn-validation", {"known-call"}, error), error);
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 41}, {"command", "tool_result"},
+        {"payload", {{"turn_id", "turn-validation"}, {"tool_call_id", "unknown-call"},
+                     {"status", "completed"}, {"content", "ignored"}}},
+    });
+    const json unknown = fixture.response_for(41);
+    require(!unknown.value("ok", true) && unknown.at("error").at("code") == "unknown_tool_call",
+            "unknown Tool call result was not rejected");
+
+    const json payload = {
+        {"turn_id", "turn-validation"}, {"tool_call_id", "known-call"},
+        {"status", "denied"}, {"content", "user denied"},
+    };
+    send_frame(fixture.control[0], {{"version", 1}, {"id", 42}, {"command", "tool_result"}, {"payload", payload}});
+    require(fixture.response_for(42).value("ok", false), "valid denial result was not accepted");
+
+    send_frame(fixture.control[0], {{"version", 1}, {"id", 43}, {"command", "tool_result"}, {"payload", payload}});
+    const json duplicate = fixture.response_for(43);
+    require(!duplicate.value("ok", true) && duplicate.at("error").at("code") == "duplicate_tool_result",
+            "duplicate Tool result was not rejected");
+
+    std::vector<json> results;
+    require(fixture.ipc->wait_for_tool_results("turn-validation", {"known-call"}, results, error), error);
+    require(results.size() == 1 && results[0].at("status") == "denied",
+            "denial result was not retained for the pending turn");
+    fixture.ipc->end_turn("turn-validation");
+    fixture.shutdown_worker(44);
+}
+
+void test_turn_wait_wakes_on_cancellation() {
+    ipc_fixture fixture;
+    std::string error;
+    require(fixture.ipc->begin_turn("turn-cancel", 77, error), error);
+    require(fixture.ipc->register_tool_calls("turn-cancel", {"call-cancel"}, error), error);
+
+    std::mutex result_mutex;
+    std::condition_variable result_condition;
+    bool wait_completed = false;
+    bool wait_succeeded = true;
+    std::thread waiter([&]() {
+        std::vector<json> results;
+        std::string wait_error;
+        const bool ok = fixture.ipc->wait_for_tool_results("turn-cancel", {"call-cancel"}, results, wait_error);
+        {
+            std::lock_guard<std::mutex> lock(result_mutex);
+            wait_succeeded = ok;
+            wait_completed = true;
+        }
+        result_condition.notify_all();
+    });
+
+    send_cancel(fixture.cancel[0], 77);
+    {
+        std::unique_lock<std::mutex> lock(result_mutex);
+        require(result_condition.wait_for(lock, std::chrono::seconds(5), [&]() { return wait_completed; }),
+                "cancellation did not wake the pending Tool-result wait");
+    }
+    waiter.join();
+    require(!wait_succeeded, "cancelled logical turn incorrectly resumed");
+    fixture.ipc->end_turn("turn-cancel");
+    fixture.shutdown_worker(78);
+}
+
+void test_shutdown_wakes_turn_wait() {
+    ipc_fixture fixture;
+    std::string error;
+    require(fixture.ipc->begin_turn("turn-shutdown", 88, error), error);
+    require(fixture.ipc->register_tool_calls("turn-shutdown", {"call-shutdown"}, error), error);
+
+    std::mutex result_mutex;
+    std::condition_variable result_condition;
+    bool wait_completed = false;
+    bool wait_succeeded = true;
+    std::thread waiter([&]() {
+        std::vector<json> results;
+        std::string wait_error;
+        const bool ok = fixture.ipc->wait_for_tool_results("turn-shutdown", {"call-shutdown"}, results, wait_error);
+        {
+            std::lock_guard<std::mutex> lock(result_mutex);
+            wait_succeeded = ok;
+            wait_completed = true;
+        }
+        result_condition.notify_all();
+    });
+
+    fixture.shutdown_worker(89);
+    {
+        std::unique_lock<std::mutex> lock(result_mutex);
+        require(result_condition.wait_for(lock, std::chrono::seconds(5), [&]() { return wait_completed; }),
+                "Worker shutdown did not wake the pending Tool-result wait");
+    }
+    waiter.join();
+    require(!wait_succeeded, "shutdown-interrupted logical turn incorrectly resumed");
+}
+
 } // namespace
 
 int main() {
@@ -382,6 +540,10 @@ int main() {
         test_cancellation_before_dispatch_is_retained();
         test_shutdown_drains_active_dispatchers();
         test_client_disconnect_stops_active_dispatchers();
+        test_tool_results_are_correlated_and_batch_waits_for_all();
+        test_tool_result_rejects_unknown_and_duplicate_calls();
+        test_turn_wait_wakes_on_cancellation();
+        test_shutdown_wakes_turn_wait();
     } catch (const std::exception & e) {
         std::cerr << "test-server-ipc failed: " << e.what() << std::endl;
         return 1;
