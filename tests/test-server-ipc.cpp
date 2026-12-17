@@ -13,6 +13,8 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
