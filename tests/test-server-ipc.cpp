@@ -541,12 +541,12 @@ void test_sse_accumulator_reassembles_fragmented_tool_calls() {
     std::vector<json> events;
     std::string error;
     const std::string first =
-        "data: {\\"choices\\":[{\\"delta\\":{\\"content\\":\\"Checking \\"},\\"finish_reason\\":null}]}\\r\\n\\r\\n"
-        "data: {\\"choices\\":[{\\"delta\\":{\\"tool_calls\\":[{\\"index\\":0,\\"id\\":\\"call-1\\",\\"type\\":\\"function\\",\\"function\\":{\\"name\\":\\"lookup_\\",\\"arguments\\":\\"{\\\\"city\\\\":\\"}}}]},\\"finish_reason\\":null}]}\\n\\n";
+        R"(data: {"choices":[{"delta":{"content":"Checking "},"finish_reason":null}]})" "\r\n\r\n"
+        R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"lookup_","arguments":"{\"city\":\""}}]},"finish_reason":null}]})" "\n\n";
     const std::string second =
-        "data: {\\"choices\\":[{\\"delta\\":{\\"tool_calls\\":[{\\"index\\":0,\\"function\\":{\\"name\\":\\"weather\\",\\"arguments\\":\\"Lisbon\\\\"}}]},\\"finish_reason\\":null}]}\\n\\n"
-        "data: {\\"choices\\":[{\\"delta\\":{\\"tool_calls\\":[{\\"index\\":0,\\"function\\":{\\"arguments\\":\\"}\\\\"}}]},\\"finish_reason\\":\\"tool_calls\\"}]}\\n\\n"
-        "data: [DONE]\\n\\n";
+        R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"weather","arguments":"\"Lisbon"}}]},"finish_reason":null}]})" "\n\n"
+        R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]})" "\n\n"
+        "data: [DONE]\n\n";
     for (size_t i = 0; i < first.size(); i += 7) {
         require(accumulator.feed(first.substr(i, 7), events, error), error);
     }
@@ -573,7 +573,7 @@ void test_sse_accumulator_emits_reasoning_and_text_in_order() {
     std::vector<json> events;
     std::string error;
     const std::string stream =
-        "data: {\\"choices\\":[{\\"delta\\":{\\"reasoning_content\\":\\"Think\\",\\"content\\":\\"Answer\\"},\\"finish_reason\\":\\"stop\\"}]}\\n\\n";
+        R"(data: {"choices":[{"delta":{"reasoning_content":"Think","content":"Answer"},"finish_reason":"stop"}]})" "\n\n";
     require(accumulator.feed(stream, events, error), error);
     require(events.size() == 3, "reasoning, text, and round completion events were not emitted");
     require(events[0].at("type") == "reasoning_delta"
@@ -587,7 +587,7 @@ void test_sse_accumulator_rejects_invalid_tool_arguments() {
     std::vector<json> events;
     std::string error;
     const std::string stream =
-        "data: {\\"choices\\":[{\\"delta\\":{\\"tool_calls\\":[{\\"index\\":0,\\"id\\":\\"call-bad\\",\\"function\\":{\\"name\\":\\"bad\\",\\"arguments\\":\\"{not-json\\"}}]},\\"finish_reason\\":\\"tool_calls\\"}]}\\n\\n";
+        R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-bad","function":{"name":"bad","arguments":"{not-json"}}]},"finish_reason":"tool_calls"}]})" "\n\n";
     require(!accumulator.feed(stream, events, error),
             "invalid Tool-call JSON arguments were accepted");
     require(error.find("invalid JSON Tool-call arguments") != std::string::npos,
