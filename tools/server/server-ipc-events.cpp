@@ -79,7 +79,6 @@ bool server_ipc_sse_accumulator::process_data(
 
     if (data == "[DONE]") {
         return true;
-        return true;
     }
 
     const json chunk = json::parse_no_throw(data);
