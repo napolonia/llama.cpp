@@ -536,6 +536,144 @@ void test_shutdown_wakes_turn_wait() {
 }
 
 
+
+void test_model_turn_streams_final_text_and_one_terminal_response() {
+    ipc_fixture fixture;
+    fixture.routes.post_chat_completions = [](const server_http_req & req) {
+        const json payload = json::parse(req.body);
+        require(payload.at("stream") == true, "model_turn did not request streaming inference");
+        require(payload.at("messages").is_array(), "model_turn did not forward conversation messages");
+        auto response = std::make_unique<tracked_response>();
+        auto chunks = std::make_shared<std::vector<std::string>>(std::vector<std::string>{
+            R"(data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]})" "\n\n",
+            R"(data: {"choices":[{"delta":{},"finish_reason":"stop"}]})" "\n\n",
+            "data: [DONE]\n\n",
+        });
+        response->next = [chunks, index = size_t(0)](std::string & chunk) mutable {
+            if (index >= chunks->size()) return false;
+            chunk = (*chunks)[index++];
+            return index < chunks->size();
+        };
+        return response;
+    };
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 90}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", "turn-text"},
+            {"messages", json::array({{{"role", "user"}, {"content", "Say hello"}}})},
+            {"tools", json::array()},
+            {"generation", {{"temperature", 0.2}}},
+        }},
+    });
+
+    std::vector<json> events;
+    json terminal;
+    for (;;) {
+        json frame = read_frame(fixture.control[0]);
+        if (frame.value("id", uint64_t(0)) != 90) continue;
+        if (frame.value("event", "") == "turn_event") {
+            events.push_back(frame.at("data"));
+        } else if (frame.contains("ok")) {
+            terminal = std::move(frame);
+            break;
+        }
+    }
+    require(terminal.value("ok", false), "text-only model_turn did not complete successfully");
+    require(terminal.at("result").at("turn_id") == "turn-text", "terminal response lost the logical turn ID");
+    require(terminal.at("result").at("message").at("content") == "Hello",
+            "terminal response did not contain the final assistant text");
+    require(events.size() == 2, "model_turn did not emit inference status and text delta events");
+    require(events[0].at("type") == "status" && events[0].at("status") == "inference",
+            "model_turn did not announce inference status");
+    require(events[1].at("type") == "text_delta" && events[1].at("text") == "Hello",
+            "model_turn text delta was not relayed");
+    fixture.shutdown_worker(91);
+}
+
+void test_model_turn_waits_for_tool_result_then_continues() {
+    ipc_fixture fixture;
+    auto round = std::make_shared<int>(0);
+    fixture.routes.post_chat_completions = [round](const server_http_req & req) {
+        const json payload = json::parse(req.body);
+        auto response = std::make_unique<tracked_response>();
+        auto chunks = std::make_shared<std::vector<std::string>>();
+        if ((*round)++ == 0) {
+            require(payload.at("messages").size() == 1, "first model-turn round received unexpected messages");
+            chunks->push_back(
+                R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"x\"}"}}]},"finish_reason":"tool_calls"}]})" "\n\n");
+        } else {
+            require(payload.at("messages").size() == 3, "continued model-turn did not append assistant Tool call and Tool result messages");
+            require(payload.at("messages")[1].at("role") == "assistant"
+                    && payload.at("messages")[1].at("tool_calls")[0].at("id") == "call-1",
+                    "continued model-turn did not append the assistant Tool-call message");
+            require(payload.at("messages")[2].at("role") == "tool"
+                    && payload.at("messages")[2].at("tool_call_id") == "call-1"
+                    && payload.at("messages")[2].at("content") == "lookup result",
+                    "continued model-turn did not append the correlated Tool result");
+            chunks->push_back(
+                R"(data: {"choices":[{"delta":{"content":"The result is ready."},"finish_reason":null}]})" "\n\n");
+            chunks->push_back(
+                R"(data: {"choices":[{"delta":{},"finish_reason":"stop"}]})" "\n\n");
+        }
+        chunks->push_back("data: [DONE]\n\n");
+        response->next = [chunks, index = size_t(0)](std::string & chunk) mutable {
+            if (index >= chunks->size()) return false;
+            chunk = (*chunks)[index++];
+            return index < chunks->size();
+        };
+        return response;
+    };
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 100}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", "turn-tool"},
+            {"messages", json::array({{{"role", "user"}, {"content", "Use lookup"}}})},
+            {"tools", json::array({{{"type", "function"}, {"function", {{"name", "lookup"}}}}})},
+            {"generation", json::object()},
+        }},
+    });
+
+    std::vector<json> events;
+    json terminal;
+    bool sent_result = false;
+    for (;;) {
+        json frame = read_frame(fixture.control[0]);
+        const uint64_t id = frame.value("id", uint64_t(0));
+        if (id == 100 && frame.value("event", "") == "turn_event") {
+            const json data = frame.at("data");
+            events.push_back(data);
+            if (data.value("type", "") == "tool_call" && !sent_result) {
+                require(data.at("tool_call_id") == "call-1", "Worker emitted the wrong Tool-call ID");
+                require(data.at("name") == "lookup" && data.at("arguments").at("q") == "x",
+                        "Worker emitted malformed Tool-call details");
+                send_frame(fixture.control[0], {
+                    {"version", 1}, {"id", 101}, {"command", "tool_result"},
+                    {"payload", {
+                        {"turn_id", "turn-tool"}, {"tool_call_id", "call-1"},
+                        {"status", "completed"}, {"content", "lookup result"},
+                    }},
+                });
+                sent_result = true;
+            }
+        } else if (id == 100 && frame.contains("ok")) {
+            terminal = std::move(frame);
+            break;
+        }
+    }
+    require(sent_result, "Worker did not emit a Tool-call event");
+    require(terminal.value("ok", false), "Worker-owned Tool continuation did not complete");
+    require(terminal.at("result").at("message").at("content") == "The result is ready.",
+            "Worker did not return the model's post-Tool final answer");
+    require(*round == 2, "Worker did not perform exactly one continuation inference round");
+    require(std::any_of(events.begin(), events.end(), [](const json & event) {
+        return event.value("type", "") == "status"
+            && event.value("status", "") == "waiting_for_tool_results";
+    }), "Worker did not report that it was waiting for Tool results");
+    fixture.shutdown_worker(102);
+}
+
 void test_sse_accumulator_reassembles_fragmented_tool_calls() {
     server_ipc_sse_accumulator accumulator;
     std::vector<json> events;
