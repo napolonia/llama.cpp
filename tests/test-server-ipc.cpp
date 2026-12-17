@@ -2,6 +2,7 @@
 #include "server-ipc.h"
 #include "server-ipc-events.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -741,6 +742,8 @@ int main() {
         test_shutdown_drains_active_dispatchers();
         test_client_disconnect_stops_active_dispatchers();
         test_tool_results_are_correlated_and_batch_waits_for_all();
+        test_model_turn_streams_final_text_and_one_terminal_response();
+        test_model_turn_waits_for_tool_result_then_continues();
         test_tool_result_rejects_unknown_and_duplicate_calls();
         test_turn_wait_wakes_on_cancellation();
         test_shutdown_wakes_turn_wait();
