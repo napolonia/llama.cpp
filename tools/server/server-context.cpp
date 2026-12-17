@@ -5751,7 +5751,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         std::vector<server_task> tasks;
 
         const auto & prompt = data.at("prompt");
-        SRV_DBG("CHAT_TRACE request=%llu stage=llama_rendered_prompt prompt=%s",
+        SRV_DBG("CHAT_TRACE ipc_request=%llu stage=llama_rendered_prompt prompt=%s",
                 static_cast<unsigned long long>(req.ipc_request_id),
                 prompt.is_string() ? prompt.get<std::string>().c_str() : prompt.dump().c_str());
 
