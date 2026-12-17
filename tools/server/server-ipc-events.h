@@ -22,5 +22,4 @@ private:
     std::string line_buffer;
     std::vector<std::string> data_lines;
     std::map<int, json> tool_calls;
-    bool saw_done = false;
 };
