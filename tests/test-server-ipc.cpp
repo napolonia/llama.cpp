@@ -601,8 +601,16 @@ void test_model_turn_waits_for_tool_result_then_continues() {
         auto chunks = std::make_shared<std::vector<std::string>>();
         if ((*round)++ == 0) {
             require(payload.at("messages").size() == 1, "first model-turn round received unexpected messages");
-            chunks->push_back(
-                R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"x\"}"}}]},"finish_reason":"tool_calls"}]})" "\n\n");
+            const json tool_delta = {
+                {"choices", json::array({{
+                    {"delta", {{"tool_calls", json::array({{
+                        {"index", 0}, {"id", "call-1"}, {"type", "function"},
+                        {"function", {{"name", "lookup"}, {"arguments", json{{"q", "x"}}.dump()}}},
+                    }})}},
+                    {"finish_reason", "tool_calls"},
+                }})},
+            };
+            chunks->push_back("data: " + tool_delta.dump() + "\\n\\n");
         } else {
             require(payload.at("messages").size() == 3, "continued model-turn did not append assistant Tool call and Tool result messages");
             require(payload.at("messages")[1].at("role") == "assistant"
