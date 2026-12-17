@@ -46,6 +46,7 @@ private:
     bool read_exact(void * data, size_t size);
     bool write_exact(const void * data, size_t size);
     bool dispatch(const json & request, json & response);
+    bool dispatch_model_turn(const json & request_id, const json & payload, json & response);
     bool peer_closed() const;
     void run();
     void run_control();
