@@ -52,6 +52,8 @@ add_library(${TARGET}
     server-http.h
     server-ipc.cpp
     server-ipc.h
+    server-ipc-events.cpp
+    server-ipc-events.h
     server-models.cpp
     server-models.h
     server-models-sched.cpp
