@@ -1190,9 +1190,18 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
                 return true;
             }
             const std::string operation_key = stage_id + (is_prepared ? "\x1fprepare" : "\x1fvalidate");
-            const auto active_stage = active_request->second.find(operation_key);
+            auto active_stage = active_request->second.find(operation_key);
             if (active_stage == active_request->second.end()) {
-                response = ipc_error("context_stage_not_pending", "The Context stage is not pending.");
+                const auto other_gate = std::find_if(
+                    active_request->second.begin(), active_request->second.end(),
+                    [&stage_id, &turn_id](const auto & item) {
+                        return item.second.stage_id == stage_id && item.second.turn_id == turn_id;
+                    });
+                if (other_gate != active_request->second.end()) {
+                    response = ipc_error("context_wrong_gate", "The Context reply command does not match the pending gate.");
+                } else {
+                    response = ipc_error("context_stage_not_pending", "The Context stage is not pending.");
+                }
                 response["id"] = request_id;
                 return true;
             }
