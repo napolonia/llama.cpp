@@ -1246,8 +1246,10 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             {"ok", true},
             {"result", {
                 {"accepted", true},
+                {"model_turn_request_id", model_turn_request_id},
                 {"turn_id", turn_id},
                 {"stage_id", stage_id},
+                {"stage_sequence", stage_sequence},
                 {"candidate_revision", candidate_revision},
             }},
         };
