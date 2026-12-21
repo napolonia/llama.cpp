@@ -2758,7 +2758,6 @@ private:
         }
 
         res->n_decoded             = slot.stats.n_gen;
-        res->n_reasoning_tokens    = common_sampler_reasoning_budget_consumed(slot.smpl.get());
         res->n_prompt_tokens       = slot.task->n_tokens();
         res->n_prompt_tokens_cache = slot.stats.n_prompt_cached;
         res->post_sampling_probs   = slot.task->params.post_sampling_probs;
@@ -2820,6 +2819,7 @@ private:
 
         res->truncated             = slot.truncated;
         res->n_decoded             = slot.stats.n_gen;
+        res->n_reasoning_tokens    = common_sampler_reasoning_budget_consumed(slot.smpl.get());
         res->n_prompt_tokens       = slot.task->n_tokens();
         res->n_prompt_tokens_cache = slot.stats.n_prompt_cached;
         res->n_tokens_cached       = slot.prompt.n_tokens();
