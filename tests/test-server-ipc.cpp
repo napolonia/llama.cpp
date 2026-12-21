@@ -598,6 +598,17 @@ void test_model_turn_waits_for_tool_result_then_continues() {
     ipc_fixture fixture;
     auto round = std::make_shared<int>(0);
     const json source_snapshot = context_source_test_snapshot();
+    const json initial_provenance = json::array({
+        {
+            {"kind", "canonical_history"},
+            {"message_id", source_snapshot["messages"][0]["message_id"]},
+            {"position", 0},
+            {"selection_kind", "current_user"},
+            {"source_fingerprint", source_snapshot["messages"][0]["fingerprint"]},
+            {"client_message_id", "client-current"},
+            {"role", "user"},
+        },
+    });
     fixture.routes.post_chat_completions = [round, &fixture, source_snapshot](const server_http_req & req) {
         const json payload = json::parse(req.body);
         std::string pinned_conversation;
@@ -651,6 +662,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
             {"generation", json::object()},
             {"conversation_id", "conversation-tool"},
             {"context_source", source_snapshot},
+            {"context_provenance", initial_provenance},
         }},
     });
 
@@ -663,7 +675,56 @@ void test_model_turn_waits_for_tool_result_then_continues() {
         if (id == 100 && frame.value("event", "") == "turn_event") {
             const json data = frame.at("data");
             events.push_back(data);
-            if (data.value("type", "") == "tool_call" && !sent_result) {
+            if (data.value("type", "") == "context_prepare") {
+                const uint64_t stage_sequence = data.at("stage_sequence").get<uint64_t>();
+                require(data.at("candidate_revision") == 0,
+                        "initial and Tool-resumed preparation must start at candidate revision zero");
+                require(data.at("source_manifest") == source_snapshot,
+                        "Context preparation did not expose the pinned canonical source snapshot");
+                require(data.at("conversation_id") == "conversation-tool",
+                        "Context preparation lost the pinned conversation identity");
+                require(data.at("dependencies").at("items") == source_snapshot["dependencies"],
+                        "Context preparation did not expose the source dependencies");
+                require(data.at("messages").size() == data.at("provenance").size(),
+                        "Context preparation messages and provenance are not aligned");
+                if (stage_sequence == 1) {
+                    require(data.at("stage_id") == "turn-tool:stage:1",
+                            "initial Context stage identity was not native-generated as expected");
+                    require(data.at("messages").size() == 1
+                            && data.at("provenance") == initial_provenance,
+                            "initial Context preparation changed the candidate or provenance");
+                } else if (stage_sequence == 2) {
+                    require(data.at("stage_id") == "turn-tool:stage:2",
+                            "Tool continuation did not receive a new Context stage identity");
+                    require(data.at("messages").size() == 3
+                            && data.at("provenance").size() == 3,
+                            "Tool continuation Context preparation lost active-turn messages or provenance");
+                    require(data.at("provenance")[1].at("kind") == "active_turn_addition"
+                            && data.at("provenance")[1].at("origin") == "native_tool_call"
+                            && data.at("provenance")[1].at("tool_call_ids")[0] == "call-1",
+                            "native Tool-call addition was not represented in Context provenance");
+                    require(data.at("provenance")[2].at("kind") == "active_turn_addition"
+                            && data.at("provenance")[2].at("origin") == "native_tool_result"
+                            && data.at("provenance")[2].at("tool_call_ids")[0] == "call-1",
+                            "native Tool result was not represented in Context provenance");
+                } else {
+                    throw std::runtime_error("unexpected Context stage sequence");
+                }
+                const uint64_t reply_id = 102 + stage_sequence;
+                send_frame(fixture.control[0], {
+                    {"version", 1}, {"id", reply_id}, {"command", "context_prepared"},
+                    {"payload", {
+                        {"model_turn_request_id", 100},
+                        {"turn_id", "turn-tool"},
+                        {"stage_id", data["stage_id"]},
+                        {"stage_sequence", stage_sequence},
+                        {"candidate_revision", 0},
+                        {"outcome", "ready"},
+                        {"messages", data["messages"]},
+                        {"provenance", data["provenance"]},
+                    }},
+                });
+            } else if (data.value("type", "") == "tool_call" && !sent_result) {
                 require(data.at("tool_call_id") == "call-1", "Worker emitted the wrong Tool-call ID");
                 require(data.at("name") == "lookup" && data.at("arguments").at("q") == "x",
                         "Worker emitted malformed Tool-call details");
@@ -676,6 +737,11 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                 });
                 sent_result = true;
             }
+        } else if ((id == 103 || id == 104) && frame.contains("ok")) {
+            require(frame.value("ok", false)
+                    && frame.at("result").value("accepted", false)
+                    && frame.at("result").value("model_turn_request_id", uint64_t(0)) == 100,
+                    "native Context preparation reply was not correlated and acknowledged");
         } else if (id == 100 && frame.contains("ok")) {
             terminal = std::move(frame);
             break;
@@ -846,6 +912,17 @@ void test_model_turn_rejects_invalid_context_source_payloads() {
         {"generation", json::object()},
         {"conversation_id", "conversation-source"},
         {"context_source", valid_source},
+        {"context_provenance", json::array({
+            {
+                {"kind", "canonical_history"},
+                {"message_id", valid_source["messages"][0]["message_id"]},
+                {"position", 0},
+                {"selection_kind", "current_user"},
+                {"source_fingerprint", valid_source["messages"][0]["fingerprint"]},
+                {"client_message_id", "client-current"},
+                {"role", "user"},
+            },
+        })},
     };
 
     json missing_source = base;
