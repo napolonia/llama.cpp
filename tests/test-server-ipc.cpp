@@ -861,8 +861,8 @@ void test_context_reply_rejects_mismatches_and_duplicates() {
     };
 
     require_rejected(send_reply(301, "context_decision",
-            context_decision_payload(300, "turn-context-validation", "stale-stage", 7, 2)),
-            "context_stage_not_pending", "stale Context reply");
+            context_decision_payload(299, "turn-context-validation", "stage-a", 7, 2)),
+            "unknown_model_turn", "stale Context reply");
     require_rejected(send_reply(302, "context_decision",
             context_decision_payload(300, "turn-context-validation", "stage-other", 7, 2)),
             "context_stage_not_pending", "wrong-stage Context reply");
