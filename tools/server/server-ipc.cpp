@@ -65,6 +65,134 @@ bool valid_context_error(const json & value) {
     };
     return allowed_codes.count(value["code"].get<std::string>()) != 0;
 }
+
+bool valid_lower_hex(const json & value, size_t expected_size) {
+    if (!valid_nonempty_string(value)) {
+        return false;
+    }
+    const std::string text = value.get<std::string>();
+    if (text.size() != expected_size) {
+        return false;
+    }
+    return std::all_of(text.begin(), text.end(), [](unsigned char ch) {
+        return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+    });
+}
+
+bool valid_context_source_snapshot(const json & source, std::string & error) {
+    if (!source.is_object()
+            || source.size() != 6
+            || !source.contains("schema_version") || source["schema_version"] != 1
+            || !source.contains("selection_rules_version")
+            || source["selection_rules_version"] != "conversation_turn_selection_v1"
+            || !source.contains("message_fingerprint_version")
+            || source["message_fingerprint_version"] != 1
+            || !source.contains("dependency_revision_version")
+            || source["dependency_revision_version"] != 1
+            || !source.contains("messages") || !source["messages"].is_array()
+            || source["messages"].empty()
+            || !source.contains("dependencies") || !source["dependencies"].is_array()) {
+        error = "Context source snapshot has an unsupported version or invalid top-level shape.";
+        return false;
+    }
+
+    std::unordered_set<std::string> message_ids;
+    int64_t previous_position = -1;
+    size_t current_user_count = 0;
+    for (const auto & message : source["messages"]) {
+        if (!message.is_object()
+                || !message.contains("message_id") || !valid_nonempty_string(message["message_id"])
+                || !message.contains("position") || !valid_nonnegative_integer(message["position"])
+                || !message.contains("role") || !valid_nonempty_string(message["role"])
+                || !message.contains("selection_kind") || !valid_nonempty_string(message["selection_kind"])
+                || !message.contains("fingerprint") || !valid_lower_hex(message["fingerprint"], 64)) {
+            error = "Context source snapshot contains a malformed canonical message entry.";
+            return false;
+        }
+        const std::string message_id = message["message_id"].get<std::string>();
+        const int64_t position = message["position"].get<int64_t>();
+        const std::string role = message["role"].get<std::string>();
+        const std::string selection_kind = message["selection_kind"].get<std::string>();
+        if (!message_ids.insert(message_id).second || position <= previous_position
+                || (role != "user" && role != "assistant")
+                || (selection_kind != "current_user"
+                    && selection_kind != "eligible_historical_turn_member")
+                || (selection_kind == "current_user" && role != "user")
+                || (message.contains("client_message_id") && !message["client_message_id"].is_string())
+                || (role == "assistant"
+                    && (!message.contains("turn_outcome")
+                        || (!message["turn_outcome"].is_null()
+                            && !valid_nonempty_string(message["turn_outcome"]))))
+                || (role == "user" && message.contains("turn_outcome"))) {
+            error = "Context source snapshot contains duplicate, unordered, or inconsistent canonical message metadata.";
+            return false;
+        }
+        if (selection_kind == "current_user") {
+            ++current_user_count;
+        }
+        previous_position = position;
+    }
+    if (current_user_count != 1) {
+        error = "Context source snapshot must identify exactly one current user message.";
+        return false;
+    }
+
+    std::unordered_set<std::string> dependency_ids;
+    for (const auto & dependency : source["dependencies"]) {
+        if (!dependency.is_object()
+                || !dependency.contains("kind") || !valid_nonempty_string(dependency["kind"])
+                || !dependency.contains("source_id") || !valid_lower_hex(dependency["source_id"], 32)
+                || !dependency.contains("sha256") || !valid_lower_hex(dependency["sha256"], 64)
+                || !dependency.contains("size_bytes") || !valid_nonnegative_integer(dependency["size_bytes"])
+                || dependency["size_bytes"].get<int64_t>() < 1
+                || !dependency.contains("mime_type") || !valid_nonempty_string(dependency["mime_type"])) {
+            error = "Context source snapshot contains malformed dependency revision metadata.";
+            return false;
+        }
+        const std::string kind = dependency["kind"].get<std::string>();
+        const std::string source_id = dependency["source_id"].get<std::string>();
+        const std::string mime_type = dependency["mime_type"].get<std::string>();
+        const bool image = kind == "image_attachment";
+        const bool library = kind == "library_document";
+        if (!image && !library) {
+            error = "Context source snapshot contains an unsupported dependency kind.";
+            return false;
+        }
+        const bool allowed_mime = image
+            ? (mime_type == "image/jpeg" || mime_type == "image/png" || mime_type == "image/webp")
+            : (mime_type == "text/plain" || mime_type == "text/markdown" || mime_type == "application/pdf");
+        const size_t expected_fields = image ? 5 : (mime_type == "application/pdf" ? 8 : 7);
+        if (!allowed_mime || dependency.size() != expected_fields) {
+            error = "Context source snapshot dependency has an unsupported MIME type or invalid shape.";
+            return false;
+        }
+        if (library) {
+            if (!dependency.contains("materialized_text_sha256")
+                    || !valid_lower_hex(dependency["materialized_text_sha256"], 64)
+                    || !dependency.contains("materialized_text_size_bytes")
+                    || !valid_nonnegative_integer(dependency["materialized_text_size_bytes"])) {
+                error = "Library dependency is missing its materialized-text revision.";
+                return false;
+            }
+            if (mime_type == "application/pdf") {
+                if (!dependency.contains("extraction_method")
+                        || !valid_nonempty_string(dependency["extraction_method"])) {
+                    error = "PDF dependency is missing its extraction method.";
+                    return false;
+                }
+            } else if (dependency.contains("extraction_method")) {
+                error = "Only PDF dependencies may declare an extraction method.";
+                return false;
+            }
+        }
+        const std::string key = kind + "\x1f" + source_id;
+        if (!dependency_ids.insert(key).second) {
+            error = "Context source snapshot contains duplicate dependency identities.";
+            return false;
+        }
+    }
+    return true;
+}
 }
 
 server_ipc_context::server_ipc_context(int fd_, int cancel_fd_, server_routes & routes_, server_context & ctx_server_)
