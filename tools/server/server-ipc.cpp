@@ -38,6 +38,23 @@ json ipc_error(const std::string & code, const std::string & message) {
 bool valid_request_id(const json & value) {
     return value.is_number_integer() && value.get<long long>() > 0;
 }
+
+bool valid_nonnegative_integer(const json & value) {
+    if (value.is_number_unsigned()) {
+        return true;
+    }
+    return value.is_number_integer() && value.get<int64_t>() >= 0;
+}
+
+bool valid_nonempty_string(const json & value) {
+    return value.is_string() && !value.get<std::string>().empty();
+}
+
+bool valid_context_error(const json & value) {
+    return value.is_object()
+        && value.contains("code") && valid_nonempty_string(value["code"])
+        && value.contains("message") && valid_nonempty_string(value["message"]);
+}
 }
 
 server_ipc_context::server_ipc_context(int fd_, int cancel_fd_, server_routes & routes_, server_context & ctx_server_)
@@ -186,7 +203,136 @@ void server_ipc_context::end_turn(const std::string & turn_id) {
         std::lock_guard<std::mutex> lock(turn_mutex);
         pending_turns.erase(turn_id);
     }
+    {
+        std::lock_guard<std::mutex> lock(context_mutex);
+        for (auto request = pending_context_operations.begin(); request != pending_context_operations.end();) {
+            auto & stages = request->second;
+            for (auto stage = stages.begin(); stage != stages.end();) {
+                if (stage->second.turn_id == turn_id) {
+                    stage = stages.erase(stage);
+                } else {
+                    ++stage;
+                }
+            }
+            if (stages.empty()) {
+                request = pending_context_operations.erase(request);
+            } else {
+                ++request;
+            }
+        }
+    }
     turn_condition.notify_all();
+    context_condition.notify_all();
+}
+
+bool server_ipc_context::begin_context_operation(
+        uint64_t request_id,
+        const std::string & turn_id,
+        const std::string & stage_id,
+        uint64_t stage_sequence,
+        uint64_t candidate_revision,
+        context_gate gate,
+        std::string & error) {
+    if (request_id == 0 || turn_id.empty() || stage_id.empty() || stage_sequence == 0) {
+        error = "A Context operation requires valid request, turn, stage, and sequence identities.";
+        return false;
+    }
+    std::lock_guard<std::mutex> context_lock(context_mutex);
+    {
+        std::lock_guard<std::mutex> cancellation_lock(cancellation_mutex);
+        if (stopping.load() || active_request_ids.count(request_id) == 0) {
+            error = "The originating model-turn request is no longer active.";
+            return false;
+        }
+        if (cancelled_request_ids.count(request_id) != 0) {
+            error = "The originating model-turn request was cancelled.";
+            return false;
+        }
+    }
+    auto & stages = pending_context_operations[request_id];
+    if (stages.count(stage_id) != 0) {
+        error = "A Context operation already exists for this stage.";
+        return false;
+    }
+    stages.emplace(stage_id, pending_context_operation{
+        request_id, turn_id, stage_id, stage_sequence, candidate_revision, gate, std::nullopt
+    });
+    return true;
+}
+
+bool server_ipc_context::wait_for_context_reply(
+        uint64_t request_id,
+        const std::string & turn_id,
+        const std::string & stage_id,
+        uint64_t stage_sequence,
+        uint64_t candidate_revision,
+        json & reply,
+        std::string & error) {
+    std::unique_lock<std::mutex> context_lock(context_mutex);
+    const auto request = pending_context_operations.find(request_id);
+    if (request == pending_context_operations.end() || request->second.count(stage_id) == 0) {
+        error = "The Context operation is no longer pending.";
+        return false;
+    }
+    const auto & initial = request->second.at(stage_id);
+    if (initial.turn_id != turn_id || initial.stage_sequence != stage_sequence
+            || initial.candidate_revision != candidate_revision) {
+        error = "The Context wait correlation does not match its registered operation.";
+        return false;
+    }
+
+    context_condition.wait(context_lock, [this, request_id, &stage_id]() {
+        if (stopping.load() || peer_closed()) {
+            return true;
+        }
+        {
+            std::lock_guard<std::mutex> cancellation_lock(cancellation_mutex);
+            if (cancelled_request_ids.count(request_id) != 0
+                    || active_request_ids.count(request_id) == 0) {
+                return true;
+            }
+        }
+        const auto active_request = pending_context_operations.find(request_id);
+        if (active_request == pending_context_operations.end()) {
+            return true;
+        }
+        const auto active_stage = active_request->second.find(stage_id);
+        return active_stage == active_request->second.end() || active_stage->second.reply.has_value();
+    });
+
+    if (stopping.load() || peer_closed()) {
+        error = "Worker shutdown or IPC peer disconnect interrupted the Context wait.";
+    } else {
+        std::lock_guard<std::mutex> cancellation_lock(cancellation_mutex);
+        if (cancelled_request_ids.count(request_id) != 0) {
+            error = "The originating model-turn request was cancelled.";
+        } else if (active_request_ids.count(request_id) == 0) {
+            error = "The originating model-turn request is no longer active.";
+        }
+    }
+    if (!error.empty()) {
+        const auto active_request = pending_context_operations.find(request_id);
+        if (active_request != pending_context_operations.end()) {
+            active_request->second.erase(stage_id);
+            if (active_request->second.empty()) pending_context_operations.erase(active_request);
+        }
+        return false;
+    }
+
+    const auto active_request = pending_context_operations.find(request_id);
+    if (active_request == pending_context_operations.end()) {
+        error = "The Context operation ended before its reply was collected.";
+        return false;
+    }
+    const auto active_stage = active_request->second.find(stage_id);
+    if (active_stage == active_request->second.end() || !active_stage->second.reply.has_value()) {
+        error = "The Context operation ended without a reply.";
+        return false;
+    }
+    reply = *active_stage->second.reply;
+    active_request->second.erase(active_stage);
+    if (active_request->second.empty()) pending_context_operations.erase(active_request);
+    return true;
 }
 
 bool server_ipc_context::start() {
@@ -267,6 +413,7 @@ bool server_ipc_context::announce_ready() {
 void server_ipc_context::stop() {
     stopping.store(true);
     turn_condition.notify_all();
+    context_condition.notify_all();
 #ifndef _WIN32
     if (fd >= 0) {
         shutdown(fd, SHUT_RDWR);
@@ -916,6 +1063,154 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
         return true;
     }
 
+    if (command == "context_prepared" || command == "context_decision") {
+        const bool is_prepared = command == "context_prepared";
+        const json model_turn_id_value = payload.contains("model_turn_request_id")
+            ? payload["model_turn_request_id"] : json();
+        const json stage_sequence_value = payload.contains("stage_sequence")
+            ? payload["stage_sequence"] : json();
+        const json candidate_revision_value = payload.contains("candidate_revision")
+            ? payload["candidate_revision"] : json();
+        if (!valid_request_id(model_turn_id_value)
+                || !payload.contains("turn_id") || !valid_nonempty_string(payload["turn_id"])
+                || !payload.contains("stage_id") || !valid_nonempty_string(payload["stage_id"])
+                || !valid_nonnegative_integer(stage_sequence_value)
+                || stage_sequence_value == 0
+                || !valid_nonnegative_integer(candidate_revision_value)) {
+            response = ipc_error("invalid_payload",
+                "Context replies require model_turn_request_id, turn_id, stage_id, positive stage_sequence, and non-negative candidate_revision.");
+            response["id"] = request_id;
+            return true;
+        }
+
+        const uint64_t model_turn_request_id = model_turn_id_value.get<uint64_t>();
+        const uint64_t stage_sequence = stage_sequence_value.get<uint64_t>();
+        const uint64_t candidate_revision = candidate_revision_value.get<uint64_t>();
+        const std::string turn_id = payload["turn_id"].get<std::string>();
+        const std::string stage_id = payload["stage_id"].get<std::string>();
+        std::string outcome;
+        json reply = payload;
+
+        if (is_prepared) {
+            if (!payload.contains("outcome") || !payload["outcome"].is_string()) {
+                response = ipc_error("invalid_payload", "context_prepared requires an outcome.");
+                response["id"] = request_id;
+                return true;
+            }
+            outcome = payload["outcome"].get<std::string>();
+            if (outcome == "ready") {
+                if (!payload.contains("messages") || !payload["messages"].is_array()
+                        || !payload.contains("provenance") || !payload["provenance"].is_array()) {
+                    response = ipc_error("invalid_payload", "A ready context_prepared reply requires messages and provenance arrays.");
+                    response["id"] = request_id;
+                    return true;
+                }
+            } else if (outcome == "fail") {
+                if (!payload.contains("error") || !valid_context_error(payload["error"])) {
+                    response = ipc_error("invalid_payload", "A failed context_prepared reply requires a typed error object.");
+                    response["id"] = request_id;
+                    return true;
+                }
+            } else {
+                response = ipc_error("invalid_payload", "context_prepared outcome must be ready or fail.");
+                response["id"] = request_id;
+                return true;
+            }
+        } else {
+            if (!payload.contains("decision") || !payload["decision"].is_string()) {
+                response = ipc_error("invalid_payload", "context_decision requires a decision.");
+                response["id"] = request_id;
+                return true;
+            }
+            outcome = payload["decision"].get<std::string>();
+            if (outcome == "revise") {
+                if (!payload.contains("messages") || !payload["messages"].is_array()
+                        || !payload.contains("provenance") || !payload["provenance"].is_array()) {
+                    response = ipc_error("invalid_payload", "A revise context_decision requires replacement messages and provenance arrays.");
+                    response["id"] = request_id;
+                    return true;
+                }
+            } else if (outcome == "fail") {
+                if (!payload.contains("error") || !valid_context_error(payload["error"])) {
+                    response = ipc_error("invalid_payload", "A failed context_decision requires a typed error object.");
+                    response["id"] = request_id;
+                    return true;
+                }
+            } else if (outcome != "accept") {
+                response = ipc_error("invalid_payload", "context_decision must be accept, revise, or fail.");
+                response["id"] = request_id;
+                return true;
+            }
+        }
+
+        {
+            std::lock_guard<std::mutex> context_lock(context_mutex);
+            {
+                std::lock_guard<std::mutex> cancellation_lock(cancellation_mutex);
+                if (stopping.load()) {
+                    response = ipc_error("worker_stopping", "Worker shutdown is in progress.");
+                    response["id"] = request_id;
+                    return true;
+                }
+                if (active_request_ids.count(model_turn_request_id) == 0) {
+                    response = ipc_error("unknown_model_turn", "The originating model-turn request is not active.");
+                    response["id"] = request_id;
+                    return true;
+                }
+                if (cancelled_request_ids.count(model_turn_request_id) != 0) {
+                    response = ipc_error("cancelled", "The originating model-turn request was cancelled.");
+                    response["id"] = request_id;
+                    return true;
+                }
+            }
+
+            const auto active_request = pending_context_operations.find(model_turn_request_id);
+            if (active_request == pending_context_operations.end()) {
+                response = ipc_error("context_operation_not_pending", "No Context operation is pending for the originating model-turn request.");
+                response["id"] = request_id;
+                return true;
+            }
+            const auto active_stage = active_request->second.find(stage_id);
+            if (active_stage == active_request->second.end()) {
+                response = ipc_error("context_stage_not_pending", "The Context stage is not pending.");
+                response["id"] = request_id;
+                return true;
+            }
+            auto & pending = active_stage->second;
+            if (pending.turn_id != turn_id || pending.stage_sequence != stage_sequence
+                    || pending.candidate_revision != candidate_revision) {
+                response = ipc_error("context_correlation_mismatch", "The Context reply does not match the pending stage, sequence, or candidate revision.");
+                response["id"] = request_id;
+                return true;
+            }
+            const context_gate expected_gate = is_prepared ? context_gate::prepare : context_gate::validate;
+            if (pending.gate != expected_gate) {
+                response = ipc_error("context_wrong_gate", "The Context reply command does not match the pending gate.");
+                response["id"] = request_id;
+                return true;
+            }
+            if (pending.reply.has_value()) {
+                response = ipc_error("duplicate_context_reply", "A reply was already accepted for this Context operation.");
+                response["id"] = request_id;
+                return true;
+            }
+            pending.reply = std::move(reply);
+        }
+        context_condition.notify_all();
+        response = {
+            {"version", IPC_PROTOCOL_VERSION},
+            {"id", request_id},
+            {"ok", true},
+            {"result", {
+                {"accepted", true},
+                {"turn_id", turn_id},
+                {"stage_id", stage_id},
+                {"candidate_revision", candidate_revision},
+            }},
+        };
+        return true;
+    }
+
     if (command == "model_turn") {
         return dispatch_model_turn(request_id, payload, response);
     }
@@ -1177,6 +1472,7 @@ void server_ipc_context::run_control() {
             cancelled_request_ids.insert(request_id);
         }
         turn_condition.notify_all();
+        context_condition.notify_all();
         SRV_INF("betterVRAMd requested cancellation for inference request %llu\n",
                 static_cast<unsigned long long>(request_id));
     }
@@ -1281,6 +1577,7 @@ void server_ipc_context::run() {
 #endif
     stopping.store(true);
     turn_condition.notify_all();
+    context_condition.notify_all();
 #ifndef _WIN32
     if (cancel_fd >= 0) {
         shutdown(cancel_fd, SHUT_RDWR);
