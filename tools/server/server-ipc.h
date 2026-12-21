@@ -40,6 +40,14 @@ public:
     bool wait_for_tool_results(const std::string & turn_id, const std::vector<std::string> & tool_call_ids, std::vector<json> & results, std::string & error);
     void end_turn(const std::string & turn_id);
 
+    enum class context_gate { prepare, validate };
+    bool begin_context_operation(uint64_t request_id, const std::string & turn_id,
+            const std::string & stage_id, uint64_t stage_sequence,
+            uint64_t candidate_revision, context_gate gate, std::string & error);
+    bool wait_for_context_reply(uint64_t request_id, const std::string & turn_id,
+            const std::string & stage_id, uint64_t stage_sequence,
+            uint64_t candidate_revision, json & reply, std::string & error);
+
 private:
     bool read_frame(json & message);
     bool write_frame(const json & message);
@@ -67,6 +75,18 @@ private:
     std::mutex turn_mutex;
     std::condition_variable turn_condition;
     std::unordered_map<std::string, pending_turn> pending_turns;
+    struct pending_context_operation {
+        uint64_t request_id = 0;
+        std::string turn_id;
+        std::string stage_id;
+        uint64_t stage_sequence = 0;
+        uint64_t candidate_revision = 0;
+        context_gate gate = context_gate::prepare;
+        std::optional<json> reply;
+    };
+    std::mutex context_mutex;
+    std::condition_variable context_condition;
+    std::unordered_map<uint64_t, std::unordered_map<std::string, pending_context_operation>> pending_context_operations;
     std::unordered_set<uint64_t> cancelled_request_ids;
     std::unordered_set<uint64_t> active_request_ids;
     std::mutex active_mutex;
