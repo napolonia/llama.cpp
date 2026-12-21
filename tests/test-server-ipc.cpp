@@ -595,8 +595,21 @@ void test_model_turn_streams_final_text_and_one_terminal_response() {
 void test_model_turn_waits_for_tool_result_then_continues() {
     ipc_fixture fixture;
     auto round = std::make_shared<int>(0);
-    fixture.routes.post_chat_completions = [round](const server_http_req & req) {
+    const json source_snapshot = context_source_test_snapshot();
+    fixture.routes.post_chat_completions = [round, &fixture, source_snapshot](const server_http_req & req) {
         const json payload = json::parse(req.body);
+        std::string pinned_conversation;
+        json pinned_source;
+        std::string source_error;
+        require(fixture.ipc->get_turn_context_source(
+                    "turn-tool", pinned_conversation, pinned_source, source_error), source_error);
+        require(pinned_conversation == "conversation-tool",
+                "logical Tool continuation lost its pinned conversation identity");
+        require(pinned_source == source_snapshot,
+                "logical Tool continuation changed its pinned canonical source snapshot");
+        if ((*round) == 0) {
+            pinned_source["messages"][0]["fingerprint"] = std::string(64, 'b');
+        }
         auto response = std::make_unique<tracked_response>();
         auto chunks = std::make_shared<std::vector<std::string>>();
         if ((*round)++ == 0) {
@@ -634,6 +647,8 @@ void test_model_turn_waits_for_tool_result_then_continues() {
             {"messages", json::array({{{"role", "user"}, {"content", "Use lookup"}}})},
             {"tools", json::array({{{"type", "function"}, {"function", {{"name", "lookup"}}}}})},
             {"generation", json::object()},
+            {"conversation_id", "conversation-tool"},
+            {"context_source", source_snapshot},
         }},
     });
 
@@ -768,6 +783,81 @@ void test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_round
 }
 
 
+
+json context_source_test_snapshot() {
+    return {
+        {"schema_version", 1},
+        {"selection_rules_version", "conversation_turn_selection_v1"},
+        {"message_fingerprint_version", 1},
+        {"dependency_revision_version", 1},
+        {"messages", json::array({
+            {
+                {"message_id", "0123456789abcdef0123456789abcdef"},
+                {"position", 0},
+                {"role", "user"},
+                {"selection_kind", "current_user"},
+                {"client_message_id", "client-current"},
+                {"fingerprint", std::string(64, 'a')},
+            },
+        })},
+        {"dependencies", json::array()},
+    };
+}
+
+void test_model_turn_rejects_invalid_context_source_payloads() {
+    ipc_fixture fixture;
+    const json valid_source = context_source_test_snapshot();
+    auto send_model_turn = [&](uint64_t id, const json & payload) {
+        send_frame(fixture.control[0], {
+            {"version", 1}, {"id", id}, {"command", "model_turn"}, {"payload", payload},
+        });
+        return fixture.response_for(id);
+    };
+    const json base = {
+        {"turn_id", "turn-invalid-source"},
+        {"messages", json::array({{{"role", "user"}, {"content", "test"}}})},
+        {"tools", json::array()},
+        {"generation", json::object()},
+        {"conversation_id", "conversation-source"},
+        {"context_source", valid_source},
+    };
+
+    json missing_source = base;
+    missing_source.erase("context_source");
+    json missing_conversation = base;
+    missing_conversation.erase("conversation_id");
+    json unknown_version = base;
+    unknown_version["context_source"]["schema_version"] = 2;
+    json duplicate_message = base;
+    duplicate_message["context_source"]["messages"].push_back(
+        duplicate_message["context_source"]["messages"][0]);
+    json invalid_fingerprint = base;
+    invalid_fingerprint["context_source"]["messages"][0]["fingerprint"] = "not-a-digest";
+    json invalid_dependency = base;
+    invalid_dependency["context_source"]["dependencies"].push_back({
+        {"kind", "image_attachment"},
+        {"source_id", "not-a-source-id"},
+        {"sha256", std::string(64, 'b')},
+        {"size_bytes", 12},
+        {"mime_type", "image/png"},
+    });
+
+    const json missing = send_model_turn(401, missing_source);
+    require(!missing.value("ok", true) && missing.at("error").at("code") == "invalid_payload",
+            "model_turn accepted a conversation ID without its source snapshot");
+    const json missing_id = send_model_turn(402, missing_conversation);
+    require(!missing_id.value("ok", true) && missing_id.at("error").at("code") == "invalid_payload",
+            "model_turn accepted a source snapshot without its conversation ID");
+    for (const auto & item : std::vector<std::pair<uint64_t, json>>{
+            {403, unknown_version}, {404, duplicate_message},
+            {405, invalid_fingerprint}, {406, invalid_dependency}}) {
+        const json rejected = send_model_turn(item.first, item.second);
+        require(!rejected.value("ok", true)
+                && rejected.at("error").at("code") == "invalid_context_source",
+                "model_turn accepted a malformed or unsupported Context source snapshot");
+    }
+    fixture.shutdown_worker(407);
+}
 
 struct context_turn_gate {
     std::mutex mutex;
@@ -1081,6 +1171,7 @@ int main() {
         test_client_disconnect_stops_active_dispatchers();
         test_tool_results_are_correlated_and_batch_waits_for_all();
         test_model_turn_streams_final_text_and_one_terminal_response();
+        test_model_turn_rejects_invalid_context_source_payloads();
         test_model_turn_waits_for_tool_result_then_continues();
         test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_rounds();
         test_tool_result_rejects_unknown_and_duplicate_calls();
