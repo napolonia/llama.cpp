@@ -482,6 +482,52 @@ bool server_ipc_context::dispatch_model_turn(
     generation["messages"] = messages;
     generation["tools"] = tools;
     generation["stream"] = true;
+    generation["stream_options"] = {{"include_usage", true}};
+
+    bool enforce_max_tokens = generation.contains("max_tokens")
+        && generation["max_tokens"].is_number_integer()
+        && generation["max_tokens"].get<int64_t>() >= 0;
+    int64_t remaining_max_tokens = enforce_max_tokens
+        ? generation["max_tokens"].get<int64_t>()
+        : -1;
+    bool enforce_reasoning_budget = generation.contains("reasoning_budget_tokens")
+        && generation["reasoning_budget_tokens"].is_number_integer()
+        && generation["reasoning_budget_tokens"].get<int64_t>() >= 0;
+    int64_t remaining_reasoning_budget = enforce_reasoning_budget
+        ? generation["reasoning_budget_tokens"].get<int64_t>()
+        : -1;
+
+    int64_t total_prompt_tokens = 0;
+    int64_t total_completion_tokens = 0;
+    int64_t total_reasoning_tokens = 0;
+    bool has_prompt_usage = false;
+    bool has_completion_usage = false;
+    bool has_reasoning_usage = false;
+    double total_predicted_ms = 0.0;
+    bool has_predicted_ms = false;
+
+    auto aggregate_usage = [&]() {
+        json usage = json::object();
+        if (has_prompt_usage) usage["prompt_tokens"] = total_prompt_tokens;
+        if (has_completion_usage) usage["completion_tokens"] = total_completion_tokens;
+        if (has_reasoning_usage) usage["reasoning_tokens"] = total_reasoning_tokens;
+        if (has_prompt_usage && has_completion_usage) {
+            usage["total_tokens"] = total_prompt_tokens + total_completion_tokens;
+        }
+        return usage;
+    };
+    auto aggregate_timings = [&]() {
+        json timings = json::object();
+        if (has_predicted_ms) {
+            timings["predicted_ms"] = total_predicted_ms;
+            if (has_completion_usage && total_predicted_ms > 0.0) {
+                timings["predicted_per_second"] =
+                    static_cast<double>(total_completion_tokens) * 1000.0 / total_predicted_ms;
+            }
+        }
+        return timings;
+    };
+
     SRV_DBG("CHAT_TRACE ipc_request=%llu turn=%s stage=llama_generation_input messages=%s tools=%s generation=%s",
             static_cast<unsigned long long>(active_request_id),
             turn_id.c_str(),
@@ -543,6 +589,8 @@ bool server_ipc_context::dispatch_model_turn(
         server_ipc_sse_accumulator accumulator;
         std::string round_text;
         std::vector<json> round_tool_calls;
+        json round_usage = json::object();
+        json round_timings = json::object();
         bool round_complete = false;
         std::string finish_reason;
         std::string stream_error;
@@ -593,6 +641,9 @@ bool server_ipc_context::dispatch_model_turn(
                             return false;
                         }
                     }
+                } else if (type == "round_usage") {
+                    round_usage = event.value("usage", json::object());
+                    round_timings = event.value("timings", json::object());
                 } else if (type == "round_complete") {
                     round_complete = true;
                     finish_reason = event.value("finish_reason", "");
@@ -642,12 +693,48 @@ bool server_ipc_context::dispatch_model_turn(
             make_error("incomplete_stream", "Native model-turn stream ended without a round-completion event.");
             return true;
         }
-        SRV_DBG("CHAT_TRACE ipc_request=%llu turn=%s stage=llama_round_complete finish_reason=%s text_bytes=%zu tool_calls=%zu",
+        int64_t round_prompt_tokens = 0;
+        int64_t round_completion_tokens = 0;
+        int64_t round_reasoning_tokens = 0;
+        if (round_usage.contains("prompt_tokens") && round_usage["prompt_tokens"].is_number_integer()) {
+            round_prompt_tokens = round_usage["prompt_tokens"].get<int64_t>();
+            total_prompt_tokens += round_prompt_tokens;
+            has_prompt_usage = true;
+        }
+        if (round_usage.contains("completion_tokens") && round_usage["completion_tokens"].is_number_integer()) {
+            round_completion_tokens = round_usage["completion_tokens"].get<int64_t>();
+            total_completion_tokens += round_completion_tokens;
+            has_completion_usage = true;
+        }
+        if (round_usage.contains("reasoning_tokens") && round_usage["reasoning_tokens"].is_number_integer()) {
+            round_reasoning_tokens = round_usage["reasoning_tokens"].get<int64_t>();
+            total_reasoning_tokens += round_reasoning_tokens;
+            has_reasoning_usage = true;
+        }
+        if (round_timings.contains("predicted_ms") && round_timings["predicted_ms"].is_number()) {
+            total_predicted_ms += round_timings["predicted_ms"].get<double>();
+            has_predicted_ms = true;
+        }
+        if (enforce_max_tokens) {
+            remaining_max_tokens = std::max<int64_t>(0, remaining_max_tokens - round_completion_tokens);
+            generation["max_tokens"] = remaining_max_tokens;
+        }
+        if (enforce_reasoning_budget) {
+            remaining_reasoning_budget = std::max<int64_t>(0, remaining_reasoning_budget - round_reasoning_tokens);
+            generation["reasoning_budget_tokens"] = remaining_reasoning_budget;
+        }
+
+        SRV_DBG("CHAT_TRACE ipc_request=%llu turn=%s stage=llama_round_complete finish_reason=%s text_bytes=%zu tool_calls=%zu round_prompt_tokens=%lld round_completion_tokens=%lld round_reasoning_tokens=%lld remaining_max_tokens=%lld remaining_reasoning_budget=%lld",
                 static_cast<unsigned long long>(active_request_id),
                 turn_id.c_str(),
                 finish_reason.c_str(),
                 round_text.size(),
-                round_tool_calls.size());
+                round_tool_calls.size(),
+                static_cast<long long>(round_prompt_tokens),
+                static_cast<long long>(round_completion_tokens),
+                static_cast<long long>(round_reasoning_tokens),
+                static_cast<long long>(remaining_max_tokens),
+                static_cast<long long>(remaining_reasoning_budget));
         for (const auto & call : round_tool_calls) {
             SRV_DBG("CHAT_TRACE ipc_request=%llu turn=%s stage=llama_structured_tool_call call=%s",
                     static_cast<unsigned long long>(active_request_id),
@@ -695,6 +782,22 @@ bool server_ipc_context::dispatch_model_turn(
                     {"content", result["content"]},
                 });
             }
+            if (enforce_max_tokens && remaining_max_tokens <= 0) {
+                response = {
+                    {"version", IPC_PROTOCOL_VERSION},
+                    {"id", request_id},
+                    {"ok", true},
+                    {"result", {
+                        {"turn_id", turn_id},
+                        {"status", "completed"},
+                        {"message", {{"role", "assistant"}, {"content", round_text}}},
+                        {"usage", aggregate_usage()},
+                        {"timings", aggregate_timings()},
+                        {"finish_reason", "length"},
+                    }},
+                };
+                return true;
+            }
             generation["messages"] = messages;
             continue;
         }
@@ -707,7 +810,8 @@ bool server_ipc_context::dispatch_model_turn(
                 {"turn_id", turn_id},
                 {"status", "completed"},
                 {"message", {{"role", "assistant"}, {"content", round_text}}},
-                {"usage", json::object()},
+                {"usage", aggregate_usage()},
+                {"timings", aggregate_timings()},
                 {"finish_reason", finish_reason},
             }},
         };
