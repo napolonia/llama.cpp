@@ -257,7 +257,7 @@ bool server_ipc_context::begin_context_operation(
             return false;
         }
     }
-    const std::string operation_key = stage_id + (gate == context_gate::prepare ? "\\x1fprepare" : "\\x1fvalidate");
+    const std::string operation_key = stage_id + (gate == context_gate::prepare ? "\x1fprepare" : "\x1fvalidate");
     auto & stages = pending_context_operations[request_id];
     if (stages.count(operation_key) != 0) {
         error = "A Context operation already exists for this stage and gate.";
@@ -275,6 +275,7 @@ bool server_ipc_context::wait_for_context_reply(
         const std::string & stage_id,
         uint64_t stage_sequence,
         uint64_t candidate_revision,
+        context_gate gate,
         json & reply,
         std::string & error) {
     std::unique_lock<std::mutex> context_lock(context_mutex);
@@ -283,16 +284,12 @@ bool server_ipc_context::wait_for_context_reply(
         error = "The Context operation is no longer pending.";
         return false;
     }
-    const auto prepare_key = stage_id + "\\x1fprepare";
-    const auto validate_key = stage_id + "\\x1fvalidate";
-    const auto prepare_operation = request->second.find(prepare_key);
-    const auto validate_operation = request->second.find(validate_key);
-    const auto operation = prepare_operation != request->second.end() ? prepare_operation : validate_operation;
+    const std::string operation_key = stage_id + (gate == context_gate::prepare ? "\x1fprepare" : "\x1fvalidate");
+    const auto operation = request->second.find(operation_key);
     if (operation == request->second.end()) {
         error = "The Context operation is no longer pending.";
         return false;
     }
-    const std::string operation_key = operation->first;
     const auto & initial = operation->second;
     if (initial.turn_id != turn_id || initial.stage_sequence != stage_sequence
             || initial.candidate_revision != candidate_revision) {
@@ -1192,7 +1189,7 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
                 response["id"] = request_id;
                 return true;
             }
-            const std::string operation_key = stage_id + (is_prepared ? "\\x1fprepare" : "\\x1fvalidate");
+            const std::string operation_key = stage_id + (is_prepared ? "\x1fprepare" : "\x1fvalidate");
             const auto active_stage = active_request->second.find(operation_key);
             if (active_stage == active_request->second.end()) {
                 response = ipc_error("context_stage_not_pending", "The Context stage is not pending.");
