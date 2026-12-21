@@ -271,7 +271,9 @@ bool server_ipc_context::begin_context_operation(
             return false;
         }
     }
-    const std::string operation_key = stage_id + (gate == context_gate::prepare ? "\x1fprepare" : "\x1fvalidate");
+    const std::string operation_key = stage_id
+        + (gate == context_gate::prepare ? "\x1fprepare\x1f" : "\x1fvalidate\x1f")
+        + std::to_string(candidate_revision);
     auto & stages = pending_context_operations[request_id];
     if (stages.count(operation_key) != 0) {
         error = "A Context operation already exists for this stage and gate.";
@@ -298,7 +300,9 @@ bool server_ipc_context::wait_for_context_reply(
         error = "The Context operation is no longer pending.";
         return false;
     }
-    const std::string operation_key = stage_id + (gate == context_gate::prepare ? "\x1fprepare" : "\x1fvalidate");
+    const std::string operation_key = stage_id
+        + (gate == context_gate::prepare ? "\x1fprepare\x1f" : "\x1fvalidate\x1f")
+        + std::to_string(candidate_revision);
     const auto operation = request->second.find(operation_key);
     if (operation == request->second.end()) {
         error = "The Context operation is no longer pending.";
@@ -1203,7 +1207,9 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
                 response["id"] = request_id;
                 return true;
             }
-            const std::string operation_key = stage_id + (is_prepared ? "\x1fprepare" : "\x1fvalidate");
+            const std::string operation_key = stage_id
+                + (is_prepared ? "\x1fprepare\x1f" : "\x1fvalidate\x1f")
+                + std::to_string(candidate_revision);
             auto active_stage = active_request->second.find(operation_key);
             if (active_stage == active_request->second.end()) {
                 const auto other_gate = std::find_if(
