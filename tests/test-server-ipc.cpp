@@ -676,6 +676,97 @@ void test_model_turn_waits_for_tool_result_then_continues() {
     fixture.shutdown_worker(102);
 }
 
+void test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_rounds() {
+    ipc_fixture fixture;
+    auto round = std::make_shared<int>(0);
+    fixture.routes.post_chat_completions = [round](const server_http_req & req) {
+        const json payload = json::parse(req.body);
+        require(payload.at("stream_options").at("include_usage") == true,
+                "native model turn did not request per-round usage");
+        auto response = std::make_unique<tracked_response>();
+        auto chunks = std::make_shared<std::vector<std::string>>();
+        if ((*round)++ == 0) {
+            require(payload.at("max_tokens") == 512, "first round did not receive the full response budget");
+            require(payload.at("reasoning_budget_tokens") == 256,
+                    "first round did not receive the full reasoning budget");
+            chunks->push_back(
+                R"(data: {"choices":[{"delta":{"reasoning_content":"first thought"},"finish_reason":null}]})" "\n\n");
+            chunks->push_back(
+                R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-budget","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]})" "\n\n");
+            chunks->push_back(
+                R"(data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":300,"reasoning_tokens":200,"total_tokens":310},"timings":{"predicted_ms":1000,"predicted_per_second":300.0}})" "\n\n");
+        } else {
+            require(payload.at("max_tokens") == 212,
+                    "continuation did not receive only the remaining response-token budget");
+            require(payload.at("reasoning_budget_tokens") == 56,
+                    "continuation did not receive only the remaining reasoning-token budget");
+            require(payload.at("messages").size() == 3,
+                    "continuation did not include the assistant Tool call and Tool result");
+            chunks->push_back(
+                R"(data: {"choices":[{"delta":{"reasoning_content":"second thought","content":"Final answer"},"finish_reason":null}]})" "\n\n");
+            chunks->push_back(
+                R"(data: {"choices":[{"delta":{},"finish_reason":"stop"}]})" "\n\n");
+            chunks->push_back(
+                R"(data: {"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":212,"reasoning_tokens":56,"total_tokens":232},"timings":{"predicted_ms":1000,"predicted_per_second":212.0}})" "\n\n");
+        }
+        chunks->push_back("data: [DONE]\n\n");
+        response->next = [chunks, index = size_t(0)](std::string & chunk) mutable {
+            if (index >= chunks->size()) return false;
+            chunk = (*chunks)[index++];
+            return index < chunks->size();
+        };
+        return response;
+    };
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 200}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", "turn-budget"},
+            {"messages", json::array({{{"role", "user"}, {"content", "Use lookup"}}})},
+            {"tools", json::array({{{"type", "function"}, {"function", {{"name", "lookup"}}}}})},
+            {"generation", {{"max_tokens", 512}, {"reasoning_budget_tokens", 256}}},
+        }},
+    });
+
+    bool sent_result = false;
+    json terminal;
+    for (;;) {
+        json frame = read_frame(fixture.control[0]);
+        if (frame.value("id", uint64_t(0)) == 200 && frame.value("event", "") == "turn_event") {
+            const json data = frame.at("data");
+            if (data.value("type", "") == "tool_call" && !sent_result) {
+                send_frame(fixture.control[0], {
+                    {"version", 1}, {"id", 201}, {"command", "tool_result"},
+                    {"payload", {
+                        {"turn_id", "turn-budget"}, {"tool_call_id", "call-budget"},
+                        {"status", "completed"}, {"content", "lookup result"},
+                    }},
+                });
+                sent_result = true;
+            }
+        } else if (frame.value("id", uint64_t(0)) == 200 && frame.contains("ok")) {
+            terminal = std::move(frame);
+            break;
+        }
+    }
+
+    require(sent_result, "budgeted model turn did not request its Tool result");
+    require(terminal.value("ok", false), "budgeted model turn did not complete");
+    const json & result = terminal.at("result");
+    require(result.at("message").at("content") == "Final answer",
+            "budgeted model turn did not return the final answer");
+    require(result.at("usage").at("prompt_tokens") == 30
+            && result.at("usage").at("completion_tokens") == 512
+            && result.at("usage").at("reasoning_tokens") == 256
+            && result.at("usage").at("total_tokens") == 542,
+            "logical-turn usage was not aggregated across rounds");
+    require(result.at("timings").at("predicted_ms") == 2000.0
+            && result.at("timings").at("predicted_per_second") == 256.0,
+            "logical-turn generation timing was not aggregated");
+    require(*round == 2, "budgeted model turn did not execute exactly two rounds");
+    fixture.shutdown_worker(202);
+}
+
 void test_sse_accumulator_reassembles_fragmented_tool_calls() {
     server_ipc_sse_accumulator accumulator;
     std::vector<json> events;
@@ -761,6 +852,7 @@ int main() {
         test_tool_results_are_correlated_and_batch_waits_for_all();
         test_model_turn_streams_final_text_and_one_terminal_response();
         test_model_turn_waits_for_tool_result_then_continues();
+        test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_rounds();
         test_tool_result_rejects_unknown_and_duplicate_calls();
         test_turn_wait_wakes_on_cancellation();
         test_shutdown_wakes_turn_wait();
