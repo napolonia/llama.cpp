@@ -767,6 +767,217 @@ void test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_round
     fixture.shutdown_worker(202);
 }
 
+
+
+struct context_turn_gate {
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool entered = false;
+    bool released = false;
+};
+
+std::shared_ptr<context_turn_gate> start_context_test_turn(ipc_fixture & fixture, uint64_t request_id, const std::string & turn_id) {
+    auto gate = std::make_shared<context_turn_gate>();
+    fixture.routes.post_chat_completions = [gate](const server_http_req & req) {
+        {
+            std::unique_lock<std::mutex> lock(gate->mutex);
+            gate->entered = true;
+            gate->condition.notify_all();
+            gate->condition.wait(lock, [&]() { return gate->released || req.should_stop(); });
+        }
+        auto response = std::make_unique<tracked_response>();
+        auto chunks = std::make_shared<std::vector<std::string>>(std::vector<std::string>{
+            R"(data: {"choices":[{"delta":{"content":"done"},"finish_reason":null}]})" "\n\n",
+            R"(data: {"choices":[{"delta":{},"finish_reason":"stop"}]})" "\n\n",
+            "data: [DONE]\n\n",
+        });
+        response->next = [chunks, index = size_t(0)](std::string & chunk) mutable {
+            if (index >= chunks->size()) return false;
+            chunk = (*chunks)[index++];
+            return index < chunks->size();
+        };
+        return response;
+    };
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", request_id}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", turn_id},
+            {"messages", json::array({{{"role", "user"}, {"content", "test"}}})},
+            {"tools", json::array()},
+            {"generation", json::object()},
+        }},
+    });
+    {
+        std::unique_lock<std::mutex> lock(gate->mutex);
+        require(gate->condition.wait_for(lock, std::chrono::seconds(5), [&]() { return gate->entered; }),
+                "Context test model turn did not enter the native route");
+    }
+    return gate;
+}
+
+void release_context_test_turn(const std::shared_ptr<context_turn_gate> & gate) {
+    {
+        std::lock_guard<std::mutex> lock(gate->mutex);
+        gate->released = true;
+    }
+    gate->condition.notify_all();
+}
+
+json context_decision_payload(
+        uint64_t model_turn_request_id,
+        const std::string & turn_id,
+        const std::string & stage_id,
+        uint64_t stage_sequence,
+        uint64_t candidate_revision) {
+    return {
+        {"model_turn_request_id", model_turn_request_id},
+        {"turn_id", turn_id},
+        {"stage_id", stage_id},
+        {"stage_sequence", stage_sequence},
+        {"candidate_revision", candidate_revision},
+        {"decision", "accept"},
+    };
+}
+
+void test_context_reply_rejects_mismatches_and_duplicates() {
+    ipc_fixture fixture;
+    const auto gate = start_context_test_turn(fixture, 300, "turn-context-validation");
+    std::string error;
+    require(fixture.ipc->begin_context_operation(
+                300, "turn-context-validation", "stage-a", 7, 2,
+                server_ipc_context::context_gate::validate, error), error);
+
+    auto send_reply = [&](uint64_t id, const std::string & command, const json & payload) {
+        send_frame(fixture.control[0], {
+            {"version", 1}, {"id", id}, {"command", command}, {"payload", payload},
+        });
+        return fixture.response_for(id);
+    };
+    auto require_rejected = [&](const json & response, const std::string & code, const std::string & label) {
+        require(!response.value("ok", true)
+                && response.contains("error")
+                && response.at("error").value("code", "") == code,
+                label + " was not rejected with " + code);
+    };
+
+    require_rejected(send_reply(301, "context_decision",
+            context_decision_payload(300, "turn-context-validation", "stale-stage", 7, 2)),
+            "context_stage_not_pending", "stale Context reply");
+    require_rejected(send_reply(302, "context_decision",
+            context_decision_payload(300, "turn-context-validation", "stage-other", 7, 2)),
+            "context_stage_not_pending", "wrong-stage Context reply");
+    require_rejected(send_reply(303, "context_decision",
+            context_decision_payload(300, "turn-context-validation", "stage-a", 8, 2)),
+            "context_correlation_mismatch", "wrong-sequence Context reply");
+    require_rejected(send_reply(304, "context_decision",
+            context_decision_payload(300, "turn-context-validation", "stage-a", 7, 3)),
+            "context_correlation_mismatch", "wrong-revision Context reply");
+    require_rejected(send_reply(305, "context_prepared", {
+            {"model_turn_request_id", 300}, {"turn_id", "turn-context-validation"},
+            {"stage_id", "stage-a"}, {"stage_sequence", 7}, {"candidate_revision", 2},
+            {"outcome", "ready"}, {"messages", json::array()}, {"provenance", json::array()},
+        }),
+        "context_wrong_gate", "wrong-gate Context reply");
+
+    const json valid = send_reply(306, "context_decision",
+            context_decision_payload(300, "turn-context-validation", "stage-a", 7, 2));
+    require(valid.value("ok", false)
+            && valid.at("result").value("accepted", false)
+            && valid.at("result").value("model_turn_request_id", uint64_t(0)) == 300
+            && valid.at("result").value("stage_sequence", uint64_t(0)) == 7,
+            "valid Context reply was not accepted with its complete correlation tuple");
+    require_rejected(send_reply(307, "context_decision",
+            context_decision_payload(300, "turn-context-validation", "stage-a", 7, 2)),
+            "duplicate_context_reply", "duplicate Context reply");
+
+    json accepted;
+    require(fixture.ipc->wait_for_context_reply(
+                300, "turn-context-validation", "stage-a", 7, 2,
+                server_ipc_context::context_gate::validate, accepted, error), error);
+    require(accepted.value("decision", "") == "accept",
+            "native Context waiter did not receive the accepted decision");
+    release_context_test_turn(gate);
+    require(fixture.response_for(300).value("ok", false),
+            "Context validation test model turn did not finish cleanly");
+    fixture.shutdown_worker(308);
+}
+
+void test_context_wait_wakes_on_cancellation_and_peer_disconnect() {
+    {
+        ipc_fixture fixture;
+        const auto gate = start_context_test_turn(fixture, 310, "turn-context-cancel");
+        std::string error;
+        require(fixture.ipc->begin_context_operation(
+                    310, "turn-context-cancel", "stage-cancel", 1, 0,
+                    server_ipc_context::context_gate::prepare, error), error);
+        std::mutex result_mutex;
+        std::condition_variable result_condition;
+        bool completed = false;
+        bool succeeded = true;
+        std::thread waiter([&]() {
+            json reply;
+            std::string wait_error;
+            const bool ok = fixture.ipc->wait_for_context_reply(
+                310, "turn-context-cancel", "stage-cancel", 1, 0,
+                server_ipc_context::context_gate::prepare, reply, wait_error);
+            {
+                std::lock_guard<std::mutex> lock(result_mutex);
+                succeeded = ok;
+                completed = true;
+            }
+            result_condition.notify_all();
+        });
+        send_cancel(fixture.cancel[0], 310);
+        {
+            std::unique_lock<std::mutex> lock(result_mutex);
+            require(result_condition.wait_for(lock, std::chrono::seconds(5), [&]() { return completed; }),
+                    "native Context wait did not wake on cancellation");
+        }
+        waiter.join();
+        require(!succeeded, "cancelled native Context wait incorrectly succeeded");
+        release_context_test_turn(gate);
+        fixture.response_for(310);
+        fixture.shutdown_worker(311);
+    }
+
+    {
+        ipc_fixture fixture;
+        const auto gate = start_context_test_turn(fixture, 320, "turn-context-disconnect");
+        std::string error;
+        require(fixture.ipc->begin_context_operation(
+                    320, "turn-context-disconnect", "stage-disconnect", 1, 0,
+                    server_ipc_context::context_gate::prepare, error), error);
+        std::mutex result_mutex;
+        std::condition_variable result_condition;
+        bool completed = false;
+        bool succeeded = true;
+        std::thread waiter([&]() {
+            json reply;
+            std::string wait_error;
+            const bool ok = fixture.ipc->wait_for_context_reply(
+                320, "turn-context-disconnect", "stage-disconnect", 1, 0,
+                server_ipc_context::context_gate::prepare, reply, wait_error);
+            {
+                std::lock_guard<std::mutex> lock(result_mutex);
+                succeeded = ok;
+                completed = true;
+            }
+            result_condition.notify_all();
+        });
+        close(fixture.control[0]);
+        fixture.control[0] = -1;
+        release_context_test_turn(gate);
+        {
+            std::unique_lock<std::mutex> lock(result_mutex);
+            require(result_condition.wait_for(lock, std::chrono::seconds(5), [&]() { return completed; }),
+                    "native Context wait did not wake on peer disconnect");
+        }
+        waiter.join();
+        require(!succeeded, "peer-disconnected native Context wait incorrectly succeeded");
+        fixture.ipc->join();
+    }
+}
+
 void test_sse_accumulator_reassembles_fragmented_tool_calls() {
     server_ipc_sse_accumulator accumulator;
     std::vector<json> events;
@@ -856,6 +1067,8 @@ int main() {
         test_tool_result_rejects_unknown_and_duplicate_calls();
         test_turn_wait_wakes_on_cancellation();
         test_shutdown_wakes_turn_wait();
+        test_context_reply_rejects_mismatches_and_duplicates();
+        test_context_wait_wakes_on_cancellation_and_peer_disconnect();
         test_sse_accumulator_reassembles_fragmented_tool_calls();
         test_sse_accumulator_emits_reasoning_and_text_in_order();
         test_sse_accumulator_preserves_usage_and_timings();
