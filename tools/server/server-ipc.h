@@ -83,6 +83,7 @@ private:
         uint64_t candidate_revision = 0;
         context_gate gate = context_gate::prepare;
         std::optional<json> reply;
+        bool consumed = false;
     };
     std::mutex context_mutex;
     std::condition_variable context_condition;
