@@ -5,6 +5,7 @@
 #include "server-ipc-events.h"
 #include "server-common.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <functional>
