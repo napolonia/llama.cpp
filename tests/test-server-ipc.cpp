@@ -802,7 +802,25 @@ json context_source_test_snapshot() {
                 {"fingerprint", std::string(64, 'a')},
             },
         })},
-        {"dependencies", json::array()},
+        {"dependencies", json::array({
+            {
+                {"kind", "image_attachment"},
+                {"source_id", "11111111111111111111111111111111"},
+                {"sha256", std::string(64, 'b')},
+                {"size_bytes", 128},
+                {"mime_type", "image/png"},
+            },
+            {
+                {"kind", "library_document"},
+                {"source_id", "22222222222222222222222222222222"},
+                {"sha256", std::string(64, 'c')},
+                {"size_bytes", 2048},
+                {"mime_type", "application/pdf"},
+                {"materialized_text_sha256", std::string(64, 'd')},
+                {"materialized_text_size_bytes", 512},
+                {"extraction_method", "pypdf"},
+            },
+        })},
     };
 }
 
