@@ -896,10 +896,29 @@ void test_context_reply_rejects_mismatches_and_duplicates() {
                 server_ipc_context::context_gate::validate, accepted, error), error);
     require(accepted.value("decision", "") == "accept",
             "native Context waiter did not receive the accepted decision");
+
+    require(fixture.ipc->begin_context_operation(
+                300, "turn-context-validation", "stage-prepare", 8, 0,
+                server_ipc_context::context_gate::prepare, error), error);
+    const json prepared = send_reply(308, "context_prepared", {
+        {"model_turn_request_id", 300}, {"turn_id", "turn-context-validation"},
+        {"stage_id", "stage-prepare"}, {"stage_sequence", 8}, {"candidate_revision", 0},
+        {"outcome", "ready"}, {"messages", json::array()}, {"provenance", json::array()},
+    });
+    require(prepared.value("ok", false)
+            && prepared.at("result").value("accepted", false),
+            "valid context_prepared reply was not accepted");
+    json prepared_reply;
+    require(fixture.ipc->wait_for_context_reply(
+                300, "turn-context-validation", "stage-prepare", 8, 0,
+                server_ipc_context::context_gate::prepare, prepared_reply, error), error);
+    require(prepared_reply.value("outcome", "") == "ready",
+            "native Context prepare waiter did not receive the accepted outcome");
+
     release_context_test_turn(gate);
     require(fixture.response_for(300).value("ok", false),
             "Context validation test model turn did not finish cleanly");
-    fixture.shutdown_worker(308);
+    fixture.shutdown_worker(309);
 }
 
 void test_context_wait_wakes_on_cancellation_and_peer_disconnect() {
