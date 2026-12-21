@@ -1207,20 +1207,32 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
                 response["id"] = request_id;
                 return true;
             }
+            const context_gate expected_gate = is_prepared ? context_gate::prepare : context_gate::validate;
             const std::string operation_key = stage_id
                 + (is_prepared ? "\x1fprepare\x1f" : "\x1fvalidate\x1f")
                 + std::to_string(candidate_revision);
             auto active_stage = active_request->second.find(operation_key);
             if (active_stage == active_request->second.end()) {
-                const auto other_gate = std::find_if(
+                const auto same_gate = std::find_if(
                     active_request->second.begin(), active_request->second.end(),
-                    [&stage_id, &turn_id](const auto & item) {
-                        return item.second.stage_id == stage_id && item.second.turn_id == turn_id;
+                    [&stage_id, &turn_id, expected_gate](const auto & item) {
+                        return item.second.stage_id == stage_id
+                            && item.second.turn_id == turn_id
+                            && item.second.gate == expected_gate;
                     });
-                if (other_gate != active_request->second.end()) {
-                    response = ipc_error("context_wrong_gate", "The Context reply command does not match the pending gate.");
+                if (same_gate != active_request->second.end()) {
+                    response = ipc_error("context_correlation_mismatch", "The Context reply candidate revision does not match the pending operation.");
                 } else {
-                    response = ipc_error("context_stage_not_pending", "The Context stage is not pending.");
+                    const auto other_gate = std::find_if(
+                        active_request->second.begin(), active_request->second.end(),
+                        [&stage_id, &turn_id](const auto & item) {
+                            return item.second.stage_id == stage_id && item.second.turn_id == turn_id;
+                        });
+                    if (other_gate != active_request->second.end()) {
+                        response = ipc_error("context_wrong_gate", "The Context reply command does not match the pending gate.");
+                    } else {
+                        response = ipc_error("context_stage_not_pending", "The Context stage is not pending.");
+                    }
                 }
                 response["id"] = request_id;
                 return true;
@@ -1232,7 +1244,6 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
                 response["id"] = request_id;
                 return true;
             }
-            const context_gate expected_gate = is_prepared ? context_gate::prepare : context_gate::validate;
             if (pending.gate != expected_gate) {
                 response = ipc_error("context_wrong_gate", "The Context reply command does not match the pending gate.");
                 response["id"] = request_id;
