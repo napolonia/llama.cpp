@@ -40,9 +40,6 @@ bool valid_request_id(const json & value) {
 }
 
 bool valid_nonnegative_integer(const json & value) {
-    if (value.is_number_unsigned()) {
-        return true;
-    }
     return value.is_number_integer() && value.get<int64_t>() >= 0;
 }
 
