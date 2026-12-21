@@ -43,6 +43,10 @@ struct llama_sampler * common_reasoning_budget_init(
 
 common_reasoning_budget_state common_reasoning_budget_get_state(const struct llama_sampler * smpl);
 
+// Number of reasoning tokens consumed across all reasoning blocks in this generation.
+// Returns -1 when no reasoning-budget sampler is present.
+int32_t common_reasoning_budget_get_consumed(const struct llama_sampler * smpl);
+
 // The end sequence that transitioned the sampler to DONE, or nullptr if none
 // was recorded. Cleared when a new start sequence re-arms the sampler.
 const llama_tokens * common_reasoning_budget_get_end_match(const struct llama_sampler * smpl);
