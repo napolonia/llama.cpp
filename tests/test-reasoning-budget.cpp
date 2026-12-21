@@ -151,6 +151,30 @@ static llama_token get_forced_token(struct llama_sampler * sampler, llama_token 
     return finite_token;
 }
 
+static void test_reasoning_budget_consumption_across_blocks() {
+    const std::vector<llama_tokens> start = {{100}};
+    const std::vector<llama_tokens> end = {{101}};
+    const std::vector<llama_token> forced = {102, 101};
+    auto * sampler = common_reasoning_budget_init(
+        nullptr, start, end, forced, 3, REASONING_BUDGET_IDLE
+    );
+
+    llama_sampler_accept(sampler, 100); // first block starts
+    llama_sampler_accept(sampler, 50);  // consumed=1
+    llama_sampler_accept(sampler, 101); // first block ends naturally
+    GGML_ASSERT(common_reasoning_budget_get_consumed(sampler) == 1);
+
+    llama_sampler_accept(sampler, 100); // second block re-arms with remaining=2
+    llama_sampler_accept(sampler, 51);  // consumed=2
+    llama_sampler_accept(sampler, 52);  // consumed=3, force end
+    GGML_ASSERT(common_reasoning_budget_get_state(sampler) == REASONING_BUDGET_FORCING);
+    GGML_ASSERT(common_reasoning_budget_get_consumed(sampler) == 3);
+    GGML_ASSERT(common_reasoning_budget_get_consumed(nullptr) == -1);
+
+    llama_sampler_free(sampler);
+    fprintf(stderr, "  Test 'budget consumption across blocks' passed\n");
+}
+
 static void test_reasoning_budget_clone_mid_counting() {
     const std::vector<llama_token> start = {100};
     const std::vector<llama_token> end = {101};
@@ -453,27 +477,20 @@ int main(void) {
             3);     // forcing continues through i=3
     }
 
-    // Test 6: Multi-block thinking. First block ends naturally at i=2, second
-    // start tag at i=3 re-arms the budget, which then exhausts at i=5.
-    // Regression: before this fix, DONE absorbed all subsequent tokens and a
-    // second <think> block ran unbudgeted.
-    // Flow: i=0 accept(100)->COUNTING rem=2; i=1 accept(50)->rem=1;
-    //       i=2 accept(101)->end_matcher matches, DONE;
-    //       i=3 accept(100)->re-arm, COUNTING rem=2;
-    //       i=4 accept(60)->rem=1; i=5 accept(61)->rem=0->FORCING;
-    //       i=6 apply()->forces token[0]=102, accept(62)->force_pos=1, stay FORCING;
-    //       i=7 apply()->forces token[1]=101, accept(63)->force_pos=2->DONE.
+    // Test 6: Multi-block thinking shares one budget across the response.
+    // The first block consumes one token; the second block gets only the
+    // remaining token before the sampler forces its end sequence.
     {
         const std::vector<llama_token> start = {100};
         const std::vector<llama_token> end = {101};
         const std::vector<llama_token> forced = {102, 101};
-        const std::vector<llama_token> sequence = {100, 50, 101, 100, 60, 61, 62, 63};
+        const std::vector<llama_token> sequence = {100, 50, 101, 100, 60, 102, 101};
 
-        test_reasoning_budget("multi-block re-arms budget after DONE", sequence, {start}, {end}, forced,
-            2,      // budget of 2 tokens (per block)
+        test_reasoning_budget("multi-block shares one generation budget", sequence, {start}, {end}, forced,
+            2,      // total budget across both blocks
             REASONING_BUDGET_IDLE,
-            6,      // forcing starts at i=6 (after second block exhausts at i=5)
-            7);     // forcing continues through i=7
+            5,      // forcing starts at i=5 (after second block exhausts at i=4)
+            6);     // forcing continues through i=6
     }
 
     // Test 7: Multiple start sequences - the second sequence activates counting
@@ -511,8 +528,9 @@ int main(void) {
     test_reasoning_budget_clone_mid_forcing();
     test_reasoning_budget_force_manual();
     test_reasoning_budget_end_match();
+    test_reasoning_budget_consumption_across_blocks();
 
-    printf("OK (12 tests passed)\n");
+    printf("OK (13 tests passed)\n");
 
     printf("Testing UTF-8 boundary detection... ");
     test_utf8_boundary_detection();
