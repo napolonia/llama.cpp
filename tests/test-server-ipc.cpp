@@ -592,6 +592,8 @@ void test_model_turn_streams_final_text_and_one_terminal_response() {
     fixture.shutdown_worker(91);
 }
 
+json context_source_test_snapshot();
+
 void test_model_turn_waits_for_tool_result_then_continues() {
     ipc_fixture fixture;
     auto round = std::make_shared<int>(0);
