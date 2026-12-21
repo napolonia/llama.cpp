@@ -113,12 +113,18 @@ bool valid_context_source_snapshot(const json & source, std::string & error) {
         const int64_t position = message["position"].get<int64_t>();
         const std::string role = message["role"].get<std::string>();
         const std::string selection_kind = message["selection_kind"].get<std::string>();
-        if (!message_ids.insert(message_id).second || position <= previous_position
+        const size_t expected_message_fields = (role == "assistant" ? 6 : 5)
+            + (message.contains("client_message_id") ? 1 : 0);
+        if (message.size() != expected_message_fields
+                || !message_ids.insert(message_id).second || position <= previous_position
                 || (role != "user" && role != "assistant")
                 || (selection_kind != "current_user"
                     && selection_kind != "eligible_historical_turn_member")
                 || (selection_kind == "current_user" && role != "user")
                 || (message.contains("client_message_id") && !message["client_message_id"].is_string())
+                || (selection_kind == "current_user"
+                    && (!message.contains("client_message_id")
+                        || !valid_nonempty_string(message["client_message_id"])))
                 || (role == "assistant"
                     && (!message.contains("turn_outcome")
                         || (!message["turn_outcome"].is_null()
