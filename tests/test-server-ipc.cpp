@@ -959,7 +959,13 @@ void test_model_turn_rejects_invalid_context_source_payloads() {
                 && rejected.at("error").at("code") == "invalid_context_source",
                 "model_turn accepted a malformed or unsupported Context source snapshot");
     }
-    fixture.shutdown_worker(407);
+    json invalid_provenance = base;
+    invalid_provenance["context_provenance"][0]["source_fingerprint"] = std::string(64, 'e');
+    const json rejected_provenance = send_model_turn(407, invalid_provenance);
+    require(!rejected_provenance.value("ok", true)
+            && rejected_provenance.at("error").at("code") == "invalid_context_provenance",
+            "model_turn accepted provenance that does not match the pinned source manifest");
+    fixture.shutdown_worker(408);
 }
 
 struct context_turn_gate {
