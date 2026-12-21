@@ -199,6 +199,83 @@ bool valid_context_source_snapshot(const json & source, std::string & error) {
     }
     return true;
 }
+
+bool valid_context_candidate(
+        const json & messages,
+        const json & provenance,
+        std::string & error) {
+    if (!messages.is_array() || !provenance.is_array()
+            || messages.size() != provenance.size()) {
+        error = "Context candidate messages and provenance must be aligned arrays.";
+        return false;
+    }
+    for (size_t index = 0; index < messages.size(); ++index) {
+        const auto & message = messages[index];
+        const auto & source = provenance[index];
+        if (!message.is_object()
+                || !message.contains("role") || !valid_nonempty_string(message["role"])
+                || !message.contains("content")
+                || !source.is_object()
+                || !source.contains("kind") || !valid_nonempty_string(source["kind"])) {
+            error = "Context candidate contains a malformed message or provenance entry.";
+            return false;
+        }
+        const std::string role = message["role"].get<std::string>();
+        const std::string kind = source["kind"].get<std::string>();
+        if (role != "system" && role != "developer" && role != "user"
+                && role != "assistant" && role != "tool") {
+            error = "Context candidate contains an unsupported message role.";
+            return false;
+        }
+        if (source.contains("role")
+                && (!source["role"].is_string() || source["role"] != message["role"])) {
+            error = "Context candidate message role does not match its provenance.";
+            return false;
+        }
+        if (kind == "canonical_history") {
+            if (!source.contains("message_id") || !valid_nonempty_string(source["message_id"])
+                    || !source.contains("position") || !valid_nonnegative_integer(source["position"])
+                    || !source.contains("selection_kind") || !valid_nonempty_string(source["selection_kind"])
+                    || !source.contains("source_fingerprint")
+                    || !valid_lower_hex(source["source_fingerprint"], 64)) {
+                error = "Canonical Context provenance is missing its source identity.";
+                return false;
+            }
+            if (source.contains("component")
+                    && (source["component"] != "persisted_tool_protocol"
+                        || !source.contains("protocol_index")
+                        || !valid_nonnegative_integer(source["protocol_index"]))) {
+                error = "Persisted Tool-protocol provenance is malformed.";
+                return false;
+            }
+        } else if (kind == "request_instruction") {
+            if ((role != "system" && role != "developer")
+                    || !source.contains("instruction_index")
+                    || !valid_nonnegative_integer(source["instruction_index"])) {
+                error = "Request-instruction provenance is malformed.";
+                return false;
+            }
+        } else if (kind == "active_turn_addition") {
+            if (!source.contains("origin") || !valid_nonempty_string(source["origin"])
+                    || !source.contains("message_index")
+                    || !valid_nonnegative_integer(source["message_index"])
+                    || !source.contains("tool_call_ids") || !source["tool_call_ids"].is_array()) {
+                error = "Active-turn provenance is malformed.";
+                return false;
+            }
+            for (const auto & call_id : source["tool_call_ids"]) {
+                if (!valid_nonempty_string(call_id)) {
+                    error = "Active-turn provenance contains an invalid Tool-call identity.";
+                    return false;
+                }
+            }
+        } else {
+            error = "Context candidate contains an unsupported provenance kind.";
+            return false;
+        }
+    }
+    return true;
+}
 }
 
 server_ipc_context::server_ipc_context(int fd_, int cancel_fd_, server_routes & routes_, server_context & ctx_server_)
@@ -772,7 +849,9 @@ bool server_ipc_context::dispatch_model_turn(
     }
     const bool has_conversation_id = payload.contains("conversation_id");
     const bool has_context_source = payload.contains("context_source");
+    const bool has_context_provenance = payload.contains("context_provenance");
     if (has_conversation_id != has_context_source
+            || has_context_source != has_context_provenance
             || (has_conversation_id && !valid_nonempty_string(payload["conversation_id"]))) {
         response = ipc_error("invalid_payload",
                 "Persistent model_turn requests require a non-empty conversation_id and context_source together.");
@@ -782,6 +861,12 @@ bool server_ipc_context::dispatch_model_turn(
     std::string source_error;
     if (has_context_source && !valid_context_source_snapshot(payload["context_source"], source_error)) {
         response = ipc_error("invalid_context_source", source_error);
+        response["id"] = request_id;
+        return true;
+    }
+    if (has_context_source
+            && !valid_context_candidate(payload["messages"], payload["context_provenance"], source_error)) {
+        response = ipc_error("invalid_context_provenance", source_error);
         response["id"] = request_id;
         return true;
     }
@@ -844,6 +929,8 @@ bool server_ipc_context::dispatch_model_turn(
     };
 
     json messages = payload["messages"];
+    json context_provenance = has_context_source
+        ? payload["context_provenance"] : json::array();
     const json tools = payload.value("tools", json::array());
     json generation = payload.value("generation", json::object());
     generation["messages"] = messages;
@@ -902,10 +989,86 @@ bool server_ipc_context::dispatch_model_turn(
             tools.dump().c_str(),
             generation.dump().c_str());
 
+    uint64_t stage_sequence = 0;
     for (;;) {
         if (should_stop()) {
             make_error("cancelled", "Logical model turn was cancelled.");
             return true;
+        }
+        if (has_context_source) {
+            ++stage_sequence;
+            const uint64_t candidate_revision = 0;
+            const std::string stage_id = turn_id + ":stage:" + std::to_string(stage_sequence);
+            if (!valid_context_candidate(messages, context_provenance, source_error)) {
+                make_error("invalid_context_provenance", source_error);
+                return true;
+            }
+            if (!begin_context_operation(
+                    active_request_id, turn_id, stage_id, stage_sequence,
+                    candidate_revision, context_gate::prepare, source_error)) {
+                make_error(should_stop() ? "cancelled" : "context_internal_error", source_error);
+                return true;
+            }
+            json instructions = json::array();
+            for (const auto & message : messages) {
+                if (message["role"] == "system" || message["role"] == "developer") {
+                    instructions.push_back(message);
+                }
+            }
+            json request_config = payload.value("generation", json::object());
+            request_config.erase("messages");
+            request_config.erase("tools");
+            if (!emit_event({
+                    {"type", "context_prepare"},
+                    {"stage_id", stage_id},
+                    {"stage_sequence", stage_sequence},
+                    {"candidate_revision", candidate_revision},
+                    {"conversation_id", conversation_id},
+                    {"source_manifest", context_source},
+                    {"messages", messages},
+                    {"provenance", context_provenance},
+                    {"instructions", {{"messages", std::move(instructions)}}},
+                    {"request_config", {
+                        {"tools", tools},
+                        {"generation", std::move(request_config)},
+                    }},
+                    {"dependencies", context_source["dependencies"]},
+                })) {
+                return false;
+            }
+            json prepared;
+            if (!wait_for_context_reply(
+                    active_request_id, turn_id, stage_id, stage_sequence,
+                    candidate_revision, context_gate::prepare, prepared, source_error)) {
+                if (stopping.load()) {
+                    make_error("worker_stopping", source_error);
+                } else if (should_stop()) {
+                    make_error("cancelled", source_error);
+                } else {
+                    make_error("context_internal_error", source_error);
+                }
+                return true;
+            }
+            if (prepared.value("outcome", std::string()) == "fail") {
+                const json error = prepared.value("error", json::object());
+                make_error(
+                    error.value("code", std::string("context_internal_error")),
+                    error.value("message", std::string("Context preparation failed.")));
+                return true;
+            }
+            if (prepared.value("outcome", std::string()) != "ready"
+                    || !prepared.contains("messages") || !prepared["messages"].is_array()
+                    || !prepared.contains("provenance") || !prepared["provenance"].is_array()
+                    || !valid_context_candidate(prepared["messages"], prepared["provenance"], source_error)) {
+                make_error("unsupported_content",
+                    source_error.empty()
+                        ? "Context preparation returned an invalid candidate."
+                        : source_error);
+                return true;
+            }
+            messages = prepared["messages"];
+            context_provenance = prepared["provenance"];
+            generation["messages"] = messages;
         }
         if (!emit_event({{"type", "status"}, {"status", "inference"}})) {
             return false;
@@ -1126,6 +1289,19 @@ bool server_ipc_context::dispatch_model_turn(
                 {"content", round_text.empty() ? json(nullptr) : json(round_text)},
                 {"tool_calls", std::move(assistant_tool_calls)},
             });
+            if (has_context_source) {
+                json tool_call_ids = json::array();
+                for (const auto & call : round_tool_calls) {
+                    tool_call_ids.push_back(call["id"]);
+                }
+                context_provenance.push_back({
+                    {"kind", "active_turn_addition"},
+                    {"origin", "native_tool_call"},
+                    {"message_index", messages.size() - 1},
+                    {"role", "assistant"},
+                    {"tool_call_ids", std::move(tool_call_ids)},
+                });
+            }
 
             if (!emit_event({{"type", "status"}, {"status", "waiting_for_tool_results"}})) {
                 return false;
@@ -1148,6 +1324,15 @@ bool server_ipc_context::dispatch_model_turn(
                     {"tool_call_id", result["tool_call_id"]},
                     {"content", result["content"]},
                 });
+                if (has_context_source) {
+                    context_provenance.push_back({
+                        {"kind", "active_turn_addition"},
+                        {"origin", "native_tool_result"},
+                        {"message_index", messages.size() - 1},
+                        {"role", "tool"},
+                        {"tool_call_ids", json::array({result["tool_call_id"]})},
+                    });
+                }
             }
             if (enforce_max_tokens && remaining_max_tokens <= 0) {
                 response = {
