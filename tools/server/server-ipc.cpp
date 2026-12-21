@@ -51,9 +51,22 @@ bool valid_nonempty_string(const json & value) {
 }
 
 bool valid_context_error(const json & value) {
-    return value.is_object()
-        && value.contains("code") && valid_nonempty_string(value["code"])
-        && value.contains("message") && valid_nonempty_string(value["message"]);
+    if (!value.is_object()
+            || !value.contains("code") || !valid_nonempty_string(value["code"])
+            || !value.contains("message") || !valid_nonempty_string(value["message"])) {
+        return false;
+    }
+    static const std::unordered_set<std::string> allowed_codes = {
+        "context_too_large",
+        "summary_generation_failed",
+        "source_snapshot_invalid",
+        "source_changed",
+        "unsupported_content",
+        "context_internal_error",
+        "cancelled",
+        "worker_stopping",
+    };
+    return allowed_codes.count(value["code"].get<std::string>()) != 0;
 }
 }
 
@@ -233,8 +246,9 @@ bool server_ipc_context::begin_context_operation(
         uint64_t candidate_revision,
         context_gate gate,
         std::string & error) {
-    if (request_id == 0 || turn_id.empty() || stage_id.empty() || stage_sequence == 0) {
-        error = "A Context operation requires valid request, turn, stage, and sequence identities.";
+    if (request_id == 0 || turn_id.empty() || stage_id.empty() || stage_sequence == 0
+            || (gate == context_gate::prepare && candidate_revision != 0)) {
+        error = "A Context operation requires valid request, turn, stage, sequence, and initial candidate revision identities.";
         return false;
     }
     std::lock_guard<std::mutex> context_lock(context_mutex);
