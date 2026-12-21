@@ -686,6 +686,12 @@ void test_model_turn_waits_for_tool_result_then_continues() {
     require(terminal.at("result").at("message").at("content") == "The result is ready.",
             "Worker did not return the model's post-Tool final answer");
     require(*round == 2, "Worker did not perform exactly one continuation inference round");
+    std::string released_conversation;
+    json released_source;
+    std::string released_error;
+    require(!fixture.ipc->get_turn_context_source(
+                "turn-tool", released_conversation, released_source, released_error),
+            "completed logical turn retained its pinned source snapshot");
     require(std::any_of(events.begin(), events.end(), [](const json & event) {
         return event.value("type", "") == "status"
             && event.value("status", "") == "waiting_for_tool_results";
