@@ -76,9 +76,18 @@ server_ipc_context::~server_ipc_context() {
     join();
 }
 
-bool server_ipc_context::begin_turn(const std::string & turn_id, uint64_t request_id, std::string & error) {
+bool server_ipc_context::begin_turn(
+        const std::string & turn_id,
+        uint64_t request_id,
+        std::string & error,
+        const std::string & conversation_id,
+        const json & context_source) {
     if (turn_id.empty() || request_id == 0) {
         error = "A logical turn requires a non-empty turn ID and a non-zero IPC request ID.";
+        return false;
+    }
+    if (conversation_id.empty() != context_source.is_null()) {
+        error = "A persistent logical turn requires both conversation_id and context_source.";
         return false;
     }
     std::lock_guard<std::mutex> lock(turn_mutex);
@@ -86,7 +95,31 @@ bool server_ipc_context::begin_turn(const std::string & turn_id, uint64_t reques
         error = "The logical turn ID is already active.";
         return false;
     }
-    pending_turns.emplace(turn_id, pending_turn{request_id, {}});
+    pending_turn pending;
+    pending.request_id = request_id;
+    pending.conversation_id = conversation_id;
+    pending.context_source = context_source;
+    pending_turns.emplace(turn_id, std::move(pending));
+    return true;
+}
+
+bool server_ipc_context::get_turn_context_source(
+        const std::string & turn_id,
+        std::string & conversation_id,
+        json & context_source,
+        std::string & error) {
+    std::lock_guard<std::mutex> lock(turn_mutex);
+    const auto turn = pending_turns.find(turn_id);
+    if (turn == pending_turns.end()) {
+        error = "The logical turn is not active.";
+        return false;
+    }
+    if (turn->second.conversation_id.empty() || turn->second.context_source.is_null()) {
+        error = "The logical turn has no persistent conversation source snapshot.";
+        return false;
+    }
+    conversation_id = turn->second.conversation_id;
+    context_source = turn->second.context_source;
     return true;
 }
 
