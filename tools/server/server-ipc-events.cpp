@@ -86,6 +86,17 @@ bool server_ipc_sse_accumulator::process_data(
         error = "Worker chat stream contained an invalid SSE JSON data frame.";
         return false;
     }
+    if (chunk.contains("usage") && chunk["usage"].is_object()) {
+        json usage_event = {
+            {"type", "round_usage"},
+            {"usage", chunk["usage"]},
+        };
+        if (chunk.contains("timings") && chunk["timings"].is_object()) {
+            usage_event["timings"] = chunk["timings"];
+        }
+        events.push_back(std::move(usage_event));
+    }
+
     if (!chunk.contains("choices") || !chunk["choices"].is_array()) {
         return true; // usage-only terminal frames have no choices
     }
