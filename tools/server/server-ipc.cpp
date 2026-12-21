@@ -1032,7 +1032,7 @@ bool server_ipc_context::dispatch_model_turn(
                         {"tools", tools},
                         {"generation", std::move(request_config)},
                     }},
-                    {"dependencies", context_source["dependencies"]},
+                    {"dependencies", {{"items", context_source["dependencies"]}}},
                 })) {
                 return false;
             }
