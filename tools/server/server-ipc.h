@@ -35,7 +35,10 @@ public:
     // Logical-turn state is registered by the native turn dispatcher. Keeping
     // this API on the IPC context lets the independent reader accept Tool
     // outcomes while a turn dispatcher waits for them.
-    bool begin_turn(const std::string & turn_id, uint64_t request_id, std::string & error);
+    bool begin_turn(const std::string & turn_id, uint64_t request_id, std::string & error,
+            const std::string & conversation_id = {}, const json & context_source = json());
+    bool get_turn_context_source(const std::string & turn_id, std::string & conversation_id,
+            json & context_source, std::string & error);
     bool register_tool_calls(const std::string & turn_id, const std::vector<std::string> & tool_call_ids, std::string & error);
     bool wait_for_tool_results(const std::string & turn_id, const std::vector<std::string> & tool_call_ids, std::vector<json> & results, std::string & error);
     void end_turn(const std::string & turn_id);
@@ -71,6 +74,8 @@ private:
     struct pending_turn {
         uint64_t request_id = 0;
         std::unordered_map<std::string, std::optional<json>> tool_results;
+        std::string conversation_id;
+        json context_source;
     };
     std::mutex turn_mutex;
     std::condition_variable turn_condition;
