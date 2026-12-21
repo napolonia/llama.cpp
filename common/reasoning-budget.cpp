@@ -60,8 +60,9 @@ struct common_reasoning_budget_ctx {
     token_matcher end_matcher;
     llama_tokens forced_tokens;
 
-    int32_t budget;           // maximum tokens in reasoning block
+    int32_t budget;           // maximum tokens across reasoning blocks in this generation
     int32_t remaining;        // tokens remaining in budget
+    int32_t consumed;         // reasoning tokens consumed across all blocks
 
     common_reasoning_budget_state state;
 
@@ -120,6 +121,7 @@ static void common_reasoning_budget_accept(struct llama_sampler * smpl, llama_to
                 }
             } else if (ctx->state == REASONING_BUDGET_COUNTING) {
                 ctx->remaining--;
+                ctx->consumed++;
                 if (ctx->remaining <= 0) {
                     if (utf8_complete) {
                         ctx->state = REASONING_BUDGET_FORCING;
@@ -149,11 +151,10 @@ static void common_reasoning_budget_accept(struct llama_sampler * smpl, llama_to
             break;
         }
         case REASONING_BUDGET_DONE:
-            // Re-arm on a new start tag: some models emit multiple <think> blocks
-            // per response, and each should get a fresh budget window.
+            // Re-arm on a new start tag, but share the same remaining budget
+            // across every reasoning block in this generation.
             if (ctx->start_matcher.advance(token) >= 0) {
                 ctx->state = REASONING_BUDGET_COUNTING;
-                ctx->remaining = ctx->budget;
                 ctx->end_matcher.reset();
                 ctx->end_match = -1;
                 COM_TRC("re-activated on new start tag, budget=%d tokens\n", ctx->budget);
@@ -194,6 +195,7 @@ static void common_reasoning_budget_reset(struct llama_sampler * smpl) {
     auto * ctx = (common_reasoning_budget_ctx *) smpl->ctx;
     ctx->state = REASONING_BUDGET_IDLE;
     ctx->remaining = ctx->budget;
+    ctx->consumed = 0;
     ctx->start_matcher.reset();
     ctx->end_matcher.reset();
     ctx->force_pos = 0;
@@ -256,6 +258,7 @@ static struct llama_sampler * common_reasoning_budget_init_state(
             /* .forced_tokens = */ forced_tokens,
             /* .budget        = */ budget,
             /* .remaining     = */ budget,
+            /* .consumed      = */ 0,
             /* .state         = */ initial_state,
             /* .force_pos     = */ 0,
             /* .end_match     = */ -1,
@@ -278,6 +281,13 @@ common_reasoning_budget_state common_reasoning_budget_get_state(const struct lla
         return REASONING_BUDGET_IDLE;
     }
     return ((const common_reasoning_budget_ctx *)smpl->ctx)->state;
+}
+
+int32_t common_reasoning_budget_get_consumed(const struct llama_sampler * smpl) {
+    if (!smpl) {
+        return -1;
+    }
+    return ((const common_reasoning_budget_ctx *)smpl->ctx)->consumed;
 }
 
 const llama_tokens * common_reasoning_budget_get_end_match(const struct llama_sampler * smpl) {
