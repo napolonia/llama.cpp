@@ -764,6 +764,21 @@ bool server_ipc_context::dispatch_model_turn(
         response["id"] = request_id;
         return true;
     }
+    const bool has_conversation_id = payload.contains("conversation_id");
+    const bool has_context_source = payload.contains("context_source");
+    if (has_conversation_id != has_context_source
+            || (has_conversation_id && !valid_nonempty_string(payload["conversation_id"]))) {
+        response = ipc_error("invalid_payload",
+                "Persistent model_turn requests require a non-empty conversation_id and context_source together.");
+        response["id"] = request_id;
+        return true;
+    }
+    std::string source_error;
+    if (has_context_source && !valid_context_source_snapshot(payload["context_source"], source_error)) {
+        response = ipc_error("invalid_context_source", source_error);
+        response["id"] = request_id;
+        return true;
+    }
     if (!routes.post_chat_completions) {
         response = ipc_error("command_unavailable", "The native chat-completion route is unavailable.");
         response["id"] = request_id;
@@ -772,12 +787,15 @@ bool server_ipc_context::dispatch_model_turn(
 
     const std::string turn_id = payload["turn_id"].get<std::string>();
     const uint64_t active_request_id = request_id.get<uint64_t>();
+    const std::string conversation_id = has_conversation_id
+        ? payload["conversation_id"].get<std::string>() : std::string();
+    const json context_source = has_context_source ? payload["context_source"] : json();
     SRV_DBG("CHAT_TRACE ipc_request=%llu turn=%s stage=llama_ipc_received payload=%s",
             static_cast<unsigned long long>(active_request_id),
             turn_id.c_str(),
             payload.dump().c_str());
     std::string turn_error;
-    if (!begin_turn(turn_id, active_request_id, turn_error)) {
+    if (!begin_turn(turn_id, active_request_id, turn_error, conversation_id, context_source)) {
         response = ipc_error("turn_registration_failed", turn_error);
         response["id"] = request_id;
         return true;
