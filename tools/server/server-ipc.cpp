@@ -249,13 +249,22 @@ bool server_ipc_context::begin_context_operation(
             return false;
         }
     }
+    {
+        std::lock_guard<std::mutex> turn_lock(turn_mutex);
+        const auto active_turn = pending_turns.find(turn_id);
+        if (active_turn == pending_turns.end() || active_turn->second.request_id != request_id) {
+            error = "The Context operation does not match the active logical turn.";
+            return false;
+        }
+    }
+    const std::string operation_key = stage_id + (gate == context_gate::prepare ? "\\x1fprepare" : "\\x1fvalidate");
     auto & stages = pending_context_operations[request_id];
-    if (stages.count(stage_id) != 0) {
-        error = "A Context operation already exists for this stage.";
+    if (stages.count(operation_key) != 0) {
+        error = "A Context operation already exists for this stage and gate.";
         return false;
     }
-    stages.emplace(stage_id, pending_context_operation{
-        request_id, turn_id, stage_id, stage_sequence, candidate_revision, gate, std::nullopt
+    stages.emplace(operation_key, pending_context_operation{
+        request_id, turn_id, stage_id, stage_sequence, candidate_revision, gate, std::nullopt, false
     });
     return true;
 }
@@ -270,18 +279,28 @@ bool server_ipc_context::wait_for_context_reply(
         std::string & error) {
     std::unique_lock<std::mutex> context_lock(context_mutex);
     const auto request = pending_context_operations.find(request_id);
-    if (request == pending_context_operations.end() || request->second.count(stage_id) == 0) {
+    if (request == pending_context_operations.end()) {
         error = "The Context operation is no longer pending.";
         return false;
     }
-    const auto & initial = request->second.at(stage_id);
+    const auto prepare_key = stage_id + "\\x1fprepare";
+    const auto validate_key = stage_id + "\\x1fvalidate";
+    const auto prepare_operation = request->second.find(prepare_key);
+    const auto validate_operation = request->second.find(validate_key);
+    const auto operation = prepare_operation != request->second.end() ? prepare_operation : validate_operation;
+    if (operation == request->second.end()) {
+        error = "The Context operation is no longer pending.";
+        return false;
+    }
+    const std::string operation_key = operation->first;
+    const auto & initial = operation->second;
     if (initial.turn_id != turn_id || initial.stage_sequence != stage_sequence
             || initial.candidate_revision != candidate_revision) {
         error = "The Context wait correlation does not match its registered operation.";
         return false;
     }
 
-    context_condition.wait(context_lock, [this, request_id, &stage_id]() {
+    context_condition.wait(context_lock, [this, request_id, &operation_key]() {
         if (stopping.load() || peer_closed()) {
             return true;
         }
@@ -296,7 +315,7 @@ bool server_ipc_context::wait_for_context_reply(
         if (active_request == pending_context_operations.end()) {
             return true;
         }
-        const auto active_stage = active_request->second.find(stage_id);
+        const auto active_stage = active_request->second.find(operation_key);
         return active_stage == active_request->second.end() || active_stage->second.reply.has_value();
     });
 
@@ -313,7 +332,7 @@ bool server_ipc_context::wait_for_context_reply(
     if (!error.empty()) {
         const auto active_request = pending_context_operations.find(request_id);
         if (active_request != pending_context_operations.end()) {
-            active_request->second.erase(stage_id);
+            active_request->second.erase(operation_key);
             if (active_request->second.empty()) pending_context_operations.erase(active_request);
         }
         return false;
@@ -324,14 +343,17 @@ bool server_ipc_context::wait_for_context_reply(
         error = "The Context operation ended before its reply was collected.";
         return false;
     }
-    const auto active_stage = active_request->second.find(stage_id);
+    const auto active_stage = active_request->second.find(operation_key);
     if (active_stage == active_request->second.end() || !active_stage->second.reply.has_value()) {
         error = "The Context operation ended without a reply.";
         return false;
     }
+    if (active_stage->second.consumed) {
+        error = "The Context reply was already consumed.";
+        return false;
+    }
     reply = *active_stage->second.reply;
-    active_request->second.erase(active_stage);
-    if (active_request->second.empty()) pending_context_operations.erase(active_request);
+    active_stage->second.consumed = true;
     return true;
 }
 
@@ -1170,7 +1192,8 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
                 response["id"] = request_id;
                 return true;
             }
-            const auto active_stage = active_request->second.find(stage_id);
+            const std::string operation_key = stage_id + (is_prepared ? "\\x1fprepare" : "\\x1fvalidate");
+            const auto active_stage = active_request->second.find(operation_key);
             if (active_stage == active_request->second.end()) {
                 response = ipc_error("context_stage_not_pending", "The Context stage is not pending.");
                 response["id"] = request_id;
@@ -1189,7 +1212,7 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
                 response["id"] = request_id;
                 return true;
             }
-            if (pending.reply.has_value()) {
+            if (pending.reply.has_value() || pending.consumed) {
                 response = ipc_error("duplicate_context_reply", "A reply was already accepted for this Context operation.");
                 response["id"] = request_id;
                 return true;
