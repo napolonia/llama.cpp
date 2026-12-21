@@ -96,6 +96,9 @@ uint32_t common_sampler_get_seed(const struct common_sampler * gsmpl);
 // force the reasoning budget sampler (if any) to begin forcing its end sequence now.
 bool common_sampler_reasoning_budget_force(struct common_sampler * gsmpl);
 
+// Returns reasoning tokens consumed by the active budget sampler, or -1 if absent.
+int32_t common_sampler_reasoning_budget_consumed(const struct common_sampler * gsmpl);
+
 // helpers
 
 // access the internal list of current candidate tokens
