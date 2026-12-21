@@ -722,6 +722,22 @@ void test_sse_accumulator_emits_reasoning_and_text_in_order() {
             "reasoning and text events were not emitted in stream order");
 }
 
+void test_sse_accumulator_preserves_usage_and_timings() {
+    server_ipc_sse_accumulator accumulator;
+    std::vector<json> events;
+    std::string error;
+    const std::string stream =
+        R"(data: {"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":12,"reasoning_tokens":7,"total_tokens":32},"timings":{"predicted_ms":600,"predicted_per_second":20.0}})" "\n\n";
+    require(accumulator.feed(stream, events, error), error);
+    require(events.size() == 1 && events[0].at("type") == "round_usage",
+            "usage-only stream frame was not preserved");
+    require(events[0].at("usage").at("completion_tokens") == 12
+            && events[0].at("usage").at("reasoning_tokens") == 7,
+            "usage counts were not preserved");
+    require(events[0].at("timings").at("predicted_ms") == 600,
+            "generation timings were not preserved");
+}
+
 void test_sse_accumulator_rejects_invalid_tool_arguments() {
     server_ipc_sse_accumulator accumulator;
     std::vector<json> events;
@@ -750,6 +766,7 @@ int main() {
         test_shutdown_wakes_turn_wait();
         test_sse_accumulator_reassembles_fragmented_tool_calls();
         test_sse_accumulator_emits_reasoning_and_text_in_order();
+        test_sse_accumulator_preserves_usage_and_timings();
         test_sse_accumulator_rejects_invalid_tool_arguments();
     } catch (const std::exception & e) {
         std::cerr << "test-server-ipc failed: " << e.what() << std::endl;
