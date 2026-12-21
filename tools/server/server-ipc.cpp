@@ -203,6 +203,7 @@ bool valid_context_source_snapshot(const json & source, std::string & error) {
 bool valid_context_candidate(
         const json & messages,
         const json & provenance,
+        const json & source_manifest,
         std::string & error) {
     if (!messages.is_array() || !provenance.is_array()
             || messages.size() != provenance.size()) {
@@ -241,11 +242,32 @@ bool valid_context_candidate(
                 error = "Canonical Context provenance is missing its source identity.";
                 return false;
             }
-            if (source.contains("component")
+            const bool persisted_protocol = source.contains("component");
+            if (persisted_protocol
                     && (source["component"] != "persisted_tool_protocol"
                         || !source.contains("protocol_index")
                         || !valid_nonnegative_integer(source["protocol_index"]))) {
                 error = "Persisted Tool-protocol provenance is malformed.";
+                return false;
+            }
+            const json * canonical_entry = nullptr;
+            for (const auto & entry : source_manifest["messages"]) {
+                if (entry["message_id"] == source["message_id"]) {
+                    canonical_entry = &entry;
+                    break;
+                }
+            }
+            if (canonical_entry == nullptr
+                    || (*canonical_entry)["position"] != source["position"]
+                    || (*canonical_entry)["selection_kind"] != source["selection_kind"]
+                    || (*canonical_entry)["fingerprint"] != source["source_fingerprint"]
+                    || (!persisted_protocol && (*canonical_entry)["role"] != message["role"])
+                    || (persisted_protocol && (*canonical_entry)["role"] != "assistant")
+                    || (canonical_entry->contains("client_message_id")
+                        != source.contains("client_message_id"))
+                    || (source.contains("client_message_id")
+                        && (*canonical_entry)["client_message_id"] != source["client_message_id"])) {
+                error = "Canonical Context provenance does not match the pinned source manifest.";
                 return false;
             }
         } else if (kind == "request_instruction") {
@@ -259,6 +281,7 @@ bool valid_context_candidate(
             if (!source.contains("origin") || !valid_nonempty_string(source["origin"])
                     || !source.contains("message_index")
                     || !valid_nonnegative_integer(source["message_index"])
+                    || source["message_index"] != index
                     || !source.contains("tool_call_ids") || !source["tool_call_ids"].is_array()) {
                 error = "Active-turn provenance is malformed.";
                 return false;
@@ -865,7 +888,7 @@ bool server_ipc_context::dispatch_model_turn(
         return true;
     }
     if (has_context_source
-            && !valid_context_candidate(payload["messages"], payload["context_provenance"], source_error)) {
+            && !valid_context_candidate(payload["messages"], payload["context_provenance"], payload["context_source"], source_error)) {
         response = ipc_error("invalid_context_provenance", source_error);
         response["id"] = request_id;
         return true;
@@ -999,7 +1022,7 @@ bool server_ipc_context::dispatch_model_turn(
             ++stage_sequence;
             const uint64_t candidate_revision = 0;
             const std::string stage_id = turn_id + ":stage:" + std::to_string(stage_sequence);
-            if (!valid_context_candidate(messages, context_provenance, source_error)) {
+            if (!valid_context_candidate(messages, context_provenance, context_source, source_error)) {
                 make_error("invalid_context_provenance", source_error);
                 return true;
             }
@@ -1059,7 +1082,7 @@ bool server_ipc_context::dispatch_model_turn(
             if (prepared.value("outcome", std::string()) != "ready"
                     || !prepared.contains("messages") || !prepared["messages"].is_array()
                     || !prepared.contains("provenance") || !prepared["provenance"].is_array()
-                    || !valid_context_candidate(prepared["messages"], prepared["provenance"], source_error)) {
+                    || !valid_context_candidate(prepared["messages"], prepared["provenance"], context_source, source_error)) {
                 make_error("unsupported_content",
                     source_error.empty()
                         ? "Context preparation returned an invalid candidate."
