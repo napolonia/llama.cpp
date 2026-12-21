@@ -46,7 +46,7 @@ public:
             uint64_t candidate_revision, context_gate gate, std::string & error);
     bool wait_for_context_reply(uint64_t request_id, const std::string & turn_id,
             const std::string & stage_id, uint64_t stage_sequence,
-            uint64_t candidate_revision, json & reply, std::string & error);
+            uint64_t candidate_revision, context_gate gate, json & reply, std::string & error);
 
 private:
     bool read_frame(json & message);
