@@ -296,6 +296,7 @@ bool valid_context_candidate(
         const json & provenance,
         const json & source_manifest,
         const json & summary_source_manifest,
+        const std::string & active_turn_id,
         std::string & error) {
     if (!messages.is_array() || !provenance.is_array()
             || messages.size() != provenance.size()) {
@@ -413,6 +414,29 @@ bool valid_context_candidate(
                     return false;
                 }
             }
+            const std::string origin = source["origin"].get<std::string>();
+            if (origin == "native_tool_call") {
+                if (role != "assistant" || source["tool_call_ids"].empty()) {
+                    error = "Native Tool-call provenance must identify an assistant Tool-call message.";
+                    return false;
+                }
+            } else if (origin == "native_tool_result") {
+                if (role != "tool" || source["tool_call_ids"].size() != 1
+                        || !source.contains("turn_id")
+                        || !valid_nonempty_string(source["turn_id"])
+                        || source["turn_id"] != active_turn_id
+                        || !source.contains("status")
+                        || !source["status"].is_string()
+                        || (source["status"] != "completed"
+                            && source["status"] != "denied"
+                            && source["status"] != "failed")) {
+                    error = "Native Tool-result provenance must bind one Tool call, its active logical turn, and an explicit terminal status.";
+                    return false;
+                }
+            } else {
+                error = "Active-turn provenance contains an unsupported origin.";
+                return false;
+            }
         } else {
             error = "Context candidate contains an unsupported provenance kind.";
             return false;
@@ -432,9 +456,10 @@ bool valid_context_revision(
         const json & revised_provenance,
         const json & source_manifest,
         const json & summary_source_manifest,
+        const std::string & active_turn_id,
         std::string & error) {
     if (!valid_context_candidate(revised_messages, revised_provenance,
-            source_manifest, summary_source_manifest, error)) {
+            source_manifest, summary_source_manifest, active_turn_id, error)) {
         return false;
     }
 
@@ -1100,7 +1125,8 @@ bool server_ipc_context::dispatch_model_turn(
     }
     if (has_context_source
             && !valid_context_candidate(payload["messages"], payload["context_provenance"],
-                payload["context_source"], payload.value("context_summary_source", json()), source_error)) {
+                payload["context_source"], payload.value("context_summary_source", json()),
+                payload["turn_id"].get<std::string>(), source_error)) {
         response = ipc_error("invalid_context_provenance", source_error);
         response["id"] = request_id;
         return true;
@@ -1249,7 +1275,7 @@ bool server_ipc_context::dispatch_model_turn(
         const std::string stage_id = turn_id + ":stage:" + std::to_string(stage_sequence);
         if (has_context_source) {
             if (!valid_context_candidate(messages, context_provenance, context_source,
-                    summary_source_manifest, source_error)) {
+                    summary_source_manifest, turn_id, source_error)) {
                 make_error("invalid_context_provenance", source_error);
                 return true;
             }
@@ -1311,7 +1337,7 @@ bool server_ipc_context::dispatch_model_turn(
                     || !prepared.contains("messages") || !prepared["messages"].is_array()
                     || !prepared.contains("provenance") || !prepared["provenance"].is_array()
                     || !valid_context_candidate(prepared["messages"], prepared["provenance"],
-                        context_source, summary_source_manifest, source_error)) {
+                        context_source, summary_source_manifest, turn_id, source_error)) {
                 make_error("unsupported_content",
                     source_error.empty()
                         ? "Context preparation returned an invalid candidate."
@@ -1690,6 +1716,7 @@ bool server_ipc_context::dispatch_model_turn(
                 context_provenance.push_back({
                     {"kind", "active_turn_addition"},
                     {"origin", "native_tool_call"},
+                    {"turn_id", turn_id},
                     {"message_index", messages.size() - 1},
                     {"role", "assistant"},
                     {"tool_call_ids", std::move(tool_call_ids)},
@@ -1721,6 +1748,8 @@ bool server_ipc_context::dispatch_model_turn(
                     context_provenance.push_back({
                         {"kind", "active_turn_addition"},
                         {"origin", "native_tool_result"},
+                        {"turn_id", turn_id},
+                        {"status", result["status"]},
                         {"message_index", messages.size() - 1},
                         {"role", "tool"},
                         {"tool_call_ids", json::array({result["tool_call_id"]})},
