@@ -298,6 +298,7 @@ bool valid_context_candidate(
         error = "Context candidate messages and provenance must be aligned arrays.";
         return false;
     }
+    size_t historical_summary_count = 0;
     for (size_t index = 0; index < messages.size(); ++index) {
         const auto & message = messages[index];
         const auto & source = provenance[index];
@@ -366,6 +367,7 @@ bool valid_context_candidate(
                 return false;
             }
         } else if (kind == "historical_summary") {
+            ++historical_summary_count;
             if (role != "user" || !message.contains("content") || !message["content"].is_string()
                     || !valid_context_summary_source_manifest(summary_source_manifest, source_manifest, error)
                     || !source.contains("purpose") || source["purpose"] != "historical_chat"
@@ -411,6 +413,10 @@ bool valid_context_candidate(
             error = "Context candidate contains an unsupported provenance kind.";
             return false;
         }
+    }
+    if (historical_summary_count > 1) {
+        error = "A Context candidate may contain only one historical-summary representation.";
+        return false;
     }
     return true;
 }
