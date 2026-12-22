@@ -652,7 +652,7 @@ bool valid_context_revision(
 
     if (previous_current_users != 1 || revised_current_users != 1
             || previous_protected != revised_protected) {
-        error = "A revised Context candidate must preserve request instructions, the current user message, and all active-turn additions unchanged and in order.";
+        error = "A revised Context candidate must preserve request instructions, the current user message, and active-turn protocol identities in order.";
         return false;
     }
     return true;
