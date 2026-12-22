@@ -535,11 +535,10 @@ bool valid_context_revision(
             continue;
         }
         const std::string call_id = previous_messages[previous_index].value("tool_call_id", std::string());
-        const bool retained = std::any_of(
-            revised_provenance.begin(), revised_provenance.end(),
-            [&](const json & revised_source) {
-                const size_t revised_index = static_cast<size_t>(&revised_source - revised_provenance.data());
-                return revised_source.value("origin", std::string()) == "native_tool_result_summary"
+        bool retained = false;
+        for (size_t revised_index = 0; revised_index < revised_provenance.size(); ++revised_index) {
+            const auto & revised_source = revised_provenance[revised_index];
+            if (revised_source.value("origin", std::string()) == "native_tool_result_summary"
                     && revised_source.value("tool_call_ids", json::array()).size() == 1
                     && revised_source["tool_call_ids"][0] == call_id
                     && revised_source.value("source_sha256", std::string())
@@ -547,8 +546,11 @@ bool valid_context_revision(
                     && revised_source.value("summary_request_id", std::string())
                         == previous_source.value("summary_request_id", std::string())
                     && revised_messages[revised_index].value("content", json())
-                        == previous_messages[previous_index].value("content", json());
-            });
+                        == previous_messages[previous_index].value("content", json())) {
+                retained = true;
+                break;
+            }
+        }
         if (!retained) {
             error = "A previously applied active Tool-result summary must remain unchanged across candidate revisions.";
             return false;
