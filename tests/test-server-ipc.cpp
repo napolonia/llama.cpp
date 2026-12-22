@@ -659,8 +659,8 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                     "continued model-turn did not append the assistant Tool-call message");
             require(payload.at("messages")[2].at("role") == "tool"
                     && payload.at("messages")[2].at("tool_call_id") == "call-1"
-                    && payload.at("messages")[2].at("content") == "lookup result",
-                    "continued model-turn did not append the correlated Tool result");
+                    && payload.at("messages")[2].at("content") == "Completed Tool result summary.",
+                    "continued model-turn did not retain the correlated derived Tool-result summary");
             chunks->push_back(
                 R"(data: {"choices":[{"delta":{"content":"The result is ready."},"finish_reason":null}]})" "\n\n");
             chunks->push_back(
@@ -736,6 +736,11 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                             && data.at("provenance")[2].at("status") == "completed"
                             && data.at("provenance")[2].at("tool_call_ids")[0] == "call-1",
                             "native Tool result was not represented with its call identity and explicit status");
+                    tool_stage_candidate[2]["content"] = "Completed Tool result summary.";
+                    tool_stage_provenance[2]["origin"] = "native_tool_result_summary";
+                    tool_stage_provenance[2]["tool_name"] = "lookup";
+                    tool_stage_provenance[2]["source_sha256"] = std::string(64, 'a');
+                    tool_stage_provenance[2]["summary_request_id"] = std::string(32, 'b');
                 } else {
                     throw std::runtime_error("unexpected Context stage sequence");
                 }
