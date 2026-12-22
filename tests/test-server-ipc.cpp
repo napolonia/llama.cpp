@@ -1674,6 +1674,75 @@ void test_context_reply_rejects_mismatches_and_duplicates() {
     fixture.shutdown_worker(309);
 }
 
+void test_context_cancellation_during_prepare_releases_pinned_source() {
+    ipc_fixture fixture;
+    const json source_snapshot = context_source_test_snapshot();
+    const json messages = json::array({
+        {{"role", "user"}, {"content", "Cancel while Context preparation is pending."}},
+    });
+    const json provenance = json::array({
+        {
+            {"kind", "canonical_history"},
+            {"message_id", source_snapshot["messages"][0]["message_id"]},
+            {"position", 0},
+            {"selection_kind", "current_user"},
+            {"source_fingerprint", source_snapshot["messages"][0]["fingerprint"]},
+            {"client_message_id", "client-current"},
+            {"role", "user"},
+        },
+    });
+    auto route_calls = std::make_shared<int>(0);
+    fixture.routes.post_chat_completions = [route_calls](const server_http_req &) -> server_http_res_ptr {
+        ++(*route_calls);
+        return nullptr;
+    };
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 540}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", "turn-context-cancel-cleanup"},
+            {"messages", messages},
+            {"tools", json::array()},
+            {"generation", json::object()},
+            {"conversation_id", "conversation-context-cancel"},
+            {"context_source", source_snapshot},
+            {"context_provenance", provenance},
+        }},
+    });
+
+    bool saw_prepare = false;
+    json terminal;
+    for (;;) {
+        const json frame = read_frame(fixture.control[0]);
+        if (frame.value("id", uint64_t(0)) == 540 && frame.value("event", "") == "turn_event") {
+            const json data = frame.at("data");
+            if (data.value("type", "") == "context_prepare") {
+                require(data.at("source_manifest") == source_snapshot,
+                        "pending Context preparation did not retain the pinned source snapshot");
+                saw_prepare = true;
+                send_cancel(fixture.cancel[0], 540);
+            }
+        } else if (frame.value("id", uint64_t(0)) == 540 && frame.contains("ok")) {
+            terminal = frame;
+            break;
+        }
+    }
+
+    require(saw_prepare, "managed turn did not emit Context preparation before cancellation");
+    require(!terminal.value("ok", true)
+            && terminal.at("error").value("code", "") == "cancelled",
+            "cancellation during Context preparation did not terminate the logical turn");
+    require(*route_calls == 0,
+            "native chat route was invoked after Context preparation was cancelled");
+    std::string released_conversation;
+    json released_source;
+    std::string released_error;
+    require(!fixture.ipc->get_turn_context_source(
+                "turn-context-cancel-cleanup", released_conversation, released_source, released_error),
+            "cancelled logical turn retained its pinned source snapshot");
+    fixture.shutdown_worker(541);
+}
+
 void test_context_wait_wakes_on_cancellation_and_peer_disconnect() {
     {
         ipc_fixture fixture;
