@@ -112,7 +112,10 @@ bool valid_lower_hex(const json & value, size_t expected_size) {
     });
 }
 
-bool valid_context_source_snapshot(const json & source, std::string & error) {
+bool valid_context_source_snapshot(
+        const json & source,
+        std::string & error,
+        bool historical_summary = false) {
     if (!source.is_object()
             || source.size() != 6
             || !source.contains("schema_version") || source["schema_version"] != 1
@@ -153,6 +156,7 @@ bool valid_context_source_snapshot(const json & source, std::string & error) {
                 || (role != "user" && role != "assistant")
                 || (selection_kind != "current_user"
                     && selection_kind != "eligible_historical_turn_member")
+                || (historical_summary && selection_kind != "eligible_historical_turn_member")
                 || (selection_kind == "current_user" && role != "user")
                 || (message.contains("client_message_id") && !message["client_message_id"].is_string())
                 || (selection_kind == "current_user"
@@ -171,7 +175,24 @@ bool valid_context_source_snapshot(const json & source, std::string & error) {
         }
         previous_position = position;
     }
-    if (current_user_count != 1) {
+    if (historical_summary) {
+        const auto & entries = source["messages"];
+        if (current_user_count != 0 || entries.empty() || entries.size() % 2 != 0) {
+            error = "Historical summary source must contain complete historical user/assistant pairs only.";
+            return false;
+        }
+        for (size_t index = 0; index < entries.size(); index += 2) {
+            const auto & user = entries[index];
+            const auto & assistant = entries[index + 1];
+            if (user["role"] != "user" || assistant["role"] != "assistant"
+                    || assistant["position"].get<int64_t>() != user["position"].get<int64_t>() + 1
+                    || (index > 0 && user["position"].get<int64_t>()
+                        != entries[index - 1]["position"].get<int64_t>() + 1)) {
+                error = "Historical summary source is not an oldest-first contiguous sequence of complete turns.";
+                return false;
+            }
+        }
+    } else if (current_user_count != 1) {
         error = "Context source snapshot must identify exactly one current user message.";
         return false;
     }
@@ -233,10 +254,44 @@ bool valid_context_source_snapshot(const json & source, std::string & error) {
     return true;
 }
 
+bool valid_context_summary_source_manifest(
+        const json & summary_source,
+        const json & source_manifest,
+        std::string & error) {
+    if (!valid_context_source_snapshot(summary_source, error, true)) {
+        return false;
+    }
+    if (!source_manifest.is_object() || !source_manifest.contains("messages")
+            || !source_manifest["messages"].is_array()) {
+        error = "Historical summary source cannot be checked against the pinned canonical manifest.";
+        return false;
+    }
+    const auto & canonical_messages = source_manifest["messages"];
+    size_t historical_count = 0;
+    while (historical_count < canonical_messages.size()
+            && canonical_messages[historical_count].value("selection_kind", std::string())
+                == "eligible_historical_turn_member") {
+        ++historical_count;
+    }
+    const auto & summary_messages = summary_source["messages"];
+    if (summary_messages.size() > historical_count) {
+        error = "Historical summary source extends beyond the pinned historical prefix.";
+        return false;
+    }
+    for (size_t index = 0; index < summary_messages.size(); ++index) {
+        if (summary_messages[index] != canonical_messages[index]) {
+            error = "Historical summary source does not match the pinned canonical message prefix.";
+            return false;
+        }
+    }
+    return true;
+}
+
 bool valid_context_candidate(
         const json & messages,
         const json & provenance,
         const json & source_manifest,
+        const json & summary_source_manifest,
         std::string & error) {
     if (!messages.is_array() || !provenance.is_array()
             || messages.size() != provenance.size()) {
@@ -310,6 +365,33 @@ bool valid_context_candidate(
                 error = "Request-instruction provenance is malformed.";
                 return false;
             }
+        } else if (kind == "historical_summary") {
+            if (role != "user" || !message.contains("content") || !message["content"].is_string()
+                    || !valid_context_summary_source_manifest(summary_source_manifest, source_manifest, error)
+                    || !source.contains("purpose") || source["purpose"] != "historical_chat"
+                    || !source.contains("summary_request_id")
+                    || !valid_lower_hex(source["summary_request_id"], 32)
+                    || !source.contains("source_end_position")
+                    || !valid_nonnegative_integer(source["source_end_position"])
+                    || !source.contains("source_message_ids")
+                    || !source["source_message_ids"].is_array()) {
+                if (error.empty()) error = "Historical-summary provenance is malformed or has no valid pinned source.";
+                return false;
+            }
+            const auto & summary_entries = summary_source_manifest["messages"];
+            if (source["source_message_ids"].size() != summary_entries.size()
+                    || source["source_end_position"] != summary_entries.back()["position"]) {
+                error = "Historical-summary provenance does not match its declared source coverage.";
+                return false;
+            }
+            for (size_t source_index = 0; source_index < summary_entries.size(); ++source_index) {
+                if (!valid_nonempty_string(source["source_message_ids"][source_index])
+                        || source["source_message_ids"][source_index]
+                            != summary_entries[source_index]["message_id"]) {
+                    error = "Historical-summary provenance message identities do not match the pinned summary manifest.";
+                    return false;
+                }
+            }
         } else if (kind == "active_turn_addition") {
             if (!source.contains("origin") || !valid_nonempty_string(source["origin"])
                     || !source.contains("message_index")
@@ -339,8 +421,10 @@ bool valid_context_revision(
         const json & revised_messages,
         const json & revised_provenance,
         const json & source_manifest,
+        const json & summary_source_manifest,
         std::string & error) {
-    if (!valid_context_candidate(revised_messages, revised_provenance, source_manifest, error)) {
+    if (!valid_context_candidate(revised_messages, revised_provenance,
+            source_manifest, summary_source_manifest, error)) {
         return false;
     }
 
@@ -353,7 +437,8 @@ bool valid_context_revision(
             const std::string kind = source.value("kind", std::string());
             const bool current_user = kind == "canonical_history"
                 && source.value("selection_kind", std::string()) == "current_user";
-            if (kind != "request_instruction" && kind != "active_turn_addition" && !current_user) {
+            if (kind != "request_instruction" && kind != "active_turn_addition"
+                    && kind != "historical_summary" && !current_user) {
                 continue;
             }
             if (current_user) {
@@ -1004,7 +1089,8 @@ bool server_ipc_context::dispatch_model_turn(
         return true;
     }
     if (has_context_source
-            && !valid_context_candidate(payload["messages"], payload["context_provenance"], payload["context_source"], source_error)) {
+            && !valid_context_candidate(payload["messages"], payload["context_provenance"],
+                payload["context_source"], payload.value("context_summary_source", json()), source_error)) {
         response = ipc_error("invalid_context_provenance", source_error);
         response["id"] = request_id;
         return true;
@@ -1020,6 +1106,16 @@ bool server_ipc_context::dispatch_model_turn(
     const std::string conversation_id = has_conversation_id
         ? payload["conversation_id"].get<std::string>() : std::string();
     const json context_source = has_context_source ? payload["context_source"] : json();
+    const json summary_source_manifest = payload.value("context_summary_source", json());
+    if (!summary_source_manifest.is_null()
+            && (!has_context_source
+                || !valid_context_summary_source_manifest(summary_source_manifest, context_source, source_error))) {
+        response = ipc_error("invalid_context_source", source_error.empty()
+            ? "A historical summary source requires a persistent canonical source manifest."
+            : source_error);
+        response["id"] = request_id;
+        return true;
+    }
     SRV_DBG("CHAT_TRACE ipc_request=%llu turn=%s stage=llama_ipc_received payload=%s",
             static_cast<unsigned long long>(active_request_id),
             turn_id.c_str(),
@@ -1142,7 +1238,8 @@ bool server_ipc_context::dispatch_model_turn(
         uint64_t candidate_revision = 0;
         const std::string stage_id = turn_id + ":stage:" + std::to_string(stage_sequence);
         if (has_context_source) {
-            if (!valid_context_candidate(messages, context_provenance, context_source, source_error)) {
+            if (!valid_context_candidate(messages, context_provenance, context_source,
+                    summary_source_manifest, source_error)) {
                 make_error("invalid_context_provenance", source_error);
                 return true;
             }
@@ -1168,7 +1265,7 @@ bool server_ipc_context::dispatch_model_turn(
                     {"candidate_revision", candidate_revision},
                     {"conversation_id", conversation_id},
                     {"source_manifest", context_source},
-                    {"summary_source_manifest", payload.value("context_summary_source", json())},
+                    {"summary_source_manifest", summary_source_manifest},
                     {"messages", messages},
                     {"provenance", context_provenance},
                     {"instructions", {{"messages", std::move(instructions)}}},
@@ -1203,7 +1300,8 @@ bool server_ipc_context::dispatch_model_turn(
             if (prepared.value("outcome", std::string()) != "ready"
                     || !prepared.contains("messages") || !prepared["messages"].is_array()
                     || !prepared.contains("provenance") || !prepared["provenance"].is_array()
-                    || !valid_context_candidate(prepared["messages"], prepared["provenance"], context_source, source_error)) {
+                    || !valid_context_candidate(prepared["messages"], prepared["provenance"],
+                        context_source, summary_source_manifest, source_error)) {
                 make_error("unsupported_content",
                     source_error.empty()
                         ? "Context preparation returned an invalid candidate."
@@ -1318,6 +1416,7 @@ bool server_ipc_context::dispatch_model_turn(
                                 (*context_decision)["messages"],
                                 (*context_decision)["provenance"],
                                 context_source,
+                                summary_source_manifest,
                                 source_error)) {
                         make_error("invalid_context_provenance",
                             source_error.empty()
