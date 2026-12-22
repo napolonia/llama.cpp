@@ -657,13 +657,12 @@ bool valid_context_revision(
             return source.value("kind", std::string()) == "historical_summary";
         });
     if (!previous_had_historical_summary) {
-        revised_protected.erase(
-            std::remove_if(revised_protected.begin(), revised_protected.end(),
-                [](const json & entry) {
-                    return entry["provenance"].value("kind", std::string())
-                        == "historical_summary";
-                }),
-            revised_protected.end());
+        for (size_t i = revised_protected.size(); i > 0; --i) {
+            if (revised_protected[i - 1]["provenance"].value("kind", std::string())
+                    == "historical_summary") {
+                revised_protected.erase(i - 1);
+            }
+        }
     }
 
     // Every retained message must keep its original relative order and source
