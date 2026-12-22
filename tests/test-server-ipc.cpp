@@ -659,7 +659,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                     "continued model-turn did not append the assistant Tool-call message");
             require(payload.at("messages")[2].at("role") == "tool"
                     && payload.at("messages")[2].at("tool_call_id") == "call-1"
-                    && payload.at("messages")[2].at("content") == "Completed Tool result summary.",
+                    && payload.at("messages")[2].at("content") == "Refreshed Tool result summary.",
                     "continued model-turn did not retain the correlated derived Tool-result summary");
             chunks->push_back(
                 R"(data: {"choices":[{"delta":{"content":"The result is ready."},"finish_reason":null}]})" "\n\n");
@@ -763,8 +763,8 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                 require(data.at("stage_id") == "turn-tool:stage:" + std::to_string(stage_sequence),
                         "Context validation event changed the stage identity");
                 const uint64_t candidate_revision = data.at("candidate_revision").get<uint64_t>();
-                require(candidate_revision <= 1,
-                        "Tool continuation candidate revision advanced more than once");
+                require(candidate_revision <= 2,
+                        "Tool continuation candidate revision advanced more than twice");
                 require(data.at("server_token_count") == 17
                         && data.at("model_position_count") == 19
                         && data.at("slot_context_capacity") == 4096
@@ -773,7 +773,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                         && data.at("mtmd_used") == true
                         && data.at("media_position_count").is_null(),
                         "Context validation event did not preserve the distinct native measurement fields");
-                const uint64_t reply_id = 105 + stage_sequence + (candidate_revision > 0 ? 1 : 0);
+                const uint64_t reply_id = 105 + stage_sequence + candidate_revision;
                 json decision_payload = {
                     {"model_turn_request_id", 100},
                     {"turn_id", "turn-tool"},
@@ -781,10 +781,14 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                     {"stage_sequence", stage_sequence},
                     {"candidate_revision", candidate_revision},
                 };
-                if (stage_sequence == 2 && candidate_revision == 0) {
+                if (stage_sequence == 2 && candidate_revision < 2) {
                     decision_payload["decision"] = "revise";
                     // context_validate carries measurements only. The revision
                     // candidate is the structured snapshot captured at prepare.
+                    if (candidate_revision == 1) {
+                        tool_stage_candidate[2]["content"] = "Refreshed Tool result summary.";
+                        tool_stage_provenance[2]["summary_request_id"] = std::string(32, 'c');
+                    }
                     decision_payload["messages"] = tool_stage_candidate;
                     decision_payload["provenance"] = tool_stage_provenance;
                 } else {
@@ -807,7 +811,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                 });
                 sent_result = true;
             }
-        } else if ((id == 103 || id == 104 || id == 106 || id == 107 || id == 108) && frame.contains("ok")) {
+        } else if ((id == 103 || id == 104 || id == 106 || id == 107 || id == 108 || id == 109) && frame.contains("ok")) {
             require(frame.value("ok", false)
                     && frame.at("result").value("accepted", false)
                     && frame.at("result").value("model_turn_request_id", uint64_t(0)) == 100,
@@ -826,8 +830,8 @@ void test_model_turn_waits_for_tool_result_then_continues() {
     }) == 2, "initial and Tool-resumed stages did not each prepare exactly once");
     require(std::count_if(events.begin(), events.end(), [](const json & event) {
         return event.value("type", "") == "context_validate";
-    }) == 3, "initial and Tool-resumed candidates did not each validate in stage/revision order");
-    require(*round == 3, "Worker did not rebuild the Tool continuation exactly once before completing");
+    }) == 4, "initial and Tool-resumed candidates did not each validate in stage/revision order");
+    require(*round == 4, "Worker did not rebuild the Tool continuation for both summary revisions");
     std::string released_conversation;
     json released_source;
     std::string released_error;
