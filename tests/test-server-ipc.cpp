@@ -947,11 +947,13 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
     bool saw_revision = false;
     bool saw_accept = false;
     json terminal;
+    std::vector<json> events;
     for (;;) {
         const json frame = read_frame(fixture.control[0]);
         const uint64_t id = frame.value("id", uint64_t(0));
         if (id == 500 && frame.value("event", "") == "turn_event") {
             const json data = frame.at("data");
+            events.push_back(data);
             if (data.value("type", "") == "context_prepare") {
                 require(!saw_prepare, "a candidate revision unexpectedly emitted another context_prepare");
                 require(data.at("stage_id") == "turn-context-revision:stage:1"
