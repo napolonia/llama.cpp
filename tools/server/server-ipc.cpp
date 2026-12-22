@@ -1112,7 +1112,7 @@ bool server_ipc_context::dispatch_model_turn(
             context_control->stage_id = stage_id;
             context_control->stage_sequence = stage_sequence;
             context_control->candidate_revision = candidate_revision;
-            context_control->validate = [this, &emit_event, &should_stop, active_request_id,
+            context_control->validate = [this, &emit_event, active_request_id,
                     turn_id, stage_id, stage_sequence, candidate_revision](
                     const json & measurements, json & decision, std::string & error) {
                 if (!begin_context_operation(
@@ -1151,6 +1151,15 @@ bool server_ipc_context::dispatch_model_turn(
         }
         if (!http_response) {
             make_error("empty_response", "Native chat-completion route returned no response.");
+            return true;
+        }
+        if (should_stop()) {
+            http_response->on_complete();
+            make_error(
+                stopping.load() ? "worker_stopping" : "cancelled",
+                stopping.load()
+                    ? "Worker shutdown interrupted native Context validation."
+                    : "Logical model turn was cancelled.");
             return true;
         }
         if (http_response->status < 200 || http_response->status >= 300) {
