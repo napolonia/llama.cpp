@@ -473,6 +473,33 @@ bool valid_context_candidate(
         error = "A Context candidate may contain only one historical-summary representation.";
         return false;
     }
+    if (historical_summary_count == 1) {
+        for (size_t summary_index = 0; summary_index < provenance.size(); ++summary_index) {
+            const auto & source = provenance[summary_index];
+            if (source.value("kind", std::string()) != "historical_summary") {
+                continue;
+            }
+            const auto & source_ids = source["source_message_ids"];
+            for (size_t index = 0; index < provenance.size(); ++index) {
+                const auto & candidate_source = provenance[index];
+                if (candidate_source.value("kind", std::string()) == "canonical_history") {
+                    for (const auto & source_id : source_ids) {
+                        if (candidate_source.value("message_id", std::string())
+                                == source_id.get<std::string>()) {
+                            error = "A historical summary cannot duplicate canonical messages it represents.";
+                            return false;
+                        }
+                    }
+                    if (index < summary_index
+                            && candidate_source.value("selection_kind", std::string())
+                                == "eligible_historical_turn_member") {
+                        error = "A historical summary must precede the remaining eligible historical tail.";
+                        return false;
+                    }
+                }
+            }
+        }
+    }
     return true;
 }
 
@@ -624,11 +651,42 @@ bool valid_context_revision(
     protected_entries(revised_messages, revised_provenance,
         revised_protected, revised_current_users);
 
+    const bool previous_had_historical_summary = std::any_of(
+        previous_provenance.begin(), previous_provenance.end(),
+        [](const json & source) {
+            return source.value("kind", std::string()) == "historical_summary";
+        });
+    if (!previous_had_historical_summary) {
+        revised_protected.erase(
+            std::remove_if(revised_protected.begin(), revised_protected.end(),
+                [](const json & entry) {
+                    return entry["provenance"].value("kind", std::string())
+                        == "historical_summary";
+                }),
+            revised_protected.end());
+    }
+
     // Every retained message must keep its original relative order and source
     // identity. Older canonical history may be omitted, but not reintroduced
     // or reordered by a later revision.
     json previous_order = json::array();
     json revised_order = json::array();
+    std::unordered_set<std::string> newly_summarized_ids;
+    const bool revised_has_historical_summary = std::any_of(
+        revised_provenance.begin(), revised_provenance.end(),
+        [](const json & source) {
+            return source.value("kind", std::string()) == "historical_summary";
+        });
+    if (revised_has_historical_summary && !previous_had_historical_summary) {
+        for (const auto & source : revised_provenance) {
+            if (source.value("kind", std::string()) != "historical_summary") {
+                continue;
+            }
+            for (const auto & source_id : source["source_message_ids"]) {
+                newly_summarized_ids.insert(source_id.get<std::string>());
+            }
+        }
+    }
     auto stable_order_source = [](const json & message, const json & source) {
         json stable_source = source;
         stable_source.erase("message_index");
@@ -645,10 +703,20 @@ bool valid_context_revision(
         return stable_source;
     };
     for (size_t index = 0; index < previous_provenance.size(); ++index) {
-        previous_order.push_back(stable_order_source(previous_messages[index], previous_provenance[index]));
+        const auto & source = previous_provenance[index];
+        if (source.value("kind", std::string()) == "canonical_history"
+                && newly_summarized_ids.count(source.value("message_id", std::string())) != 0) {
+            continue;
+        }
+        previous_order.push_back(stable_order_source(previous_messages[index], source));
     }
     for (size_t index = 0; index < revised_provenance.size(); ++index) {
-        revised_order.push_back(stable_order_source(revised_messages[index], revised_provenance[index]));
+        const auto & source = revised_provenance[index];
+        if (source.value("kind", std::string()) == "historical_summary"
+                && !previous_had_historical_summary) {
+            continue;
+        }
+        revised_order.push_back(stable_order_source(revised_messages[index], source));
     }
     size_t previous_index = 0;
     for (const auto & revised_source : revised_order) {
