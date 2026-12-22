@@ -1524,7 +1524,7 @@ void test_historical_summary_provenance_is_pinned_and_preserved_across_revision(
     });
     const json summary_message = {
         {"role", "user"},
-        {"content", "Historical conversation summary (derived, not canonical history):\\nEarlier discussion summary."},
+        {"content", "Historical conversation summary (derived, not canonical history):\nEarlier discussion summary."},
     };
     const json recent_user = {{"role", "user"}, {"content", "Recent historical user turn."}};
     const json recent_assistant = {{"role", "assistant"}, {"content", "Recent historical assistant turn."}};
@@ -1743,6 +1743,89 @@ void test_historical_summary_provenance_is_pinned_and_preserved_across_revision(
     require(*invalid_route_calls == 0,
             "native chat route ran after historical summary source validation failed");
     invalid_fixture.shutdown_worker(611);
+
+    ipc_fixture removal_fixture;
+    auto removal_route_calls = std::make_shared<int>(0);
+    removal_fixture.routes.post_chat_completions = [removal_route_calls](
+            const server_http_req & req) -> server_http_res_ptr {
+        ++(*removal_route_calls);
+        json decision;
+        std::string validation_error;
+        require(req.context_stage->validate({
+            {"server_token_count", 50},
+            {"model_position_count", 50},
+            {"slot_context_capacity", 4096},
+            {"output_token_limit", 128},
+            {"modality", "text"},
+            {"mtmd_used", false},
+            {"media_position_count", nullptr},
+        }, decision, validation_error), validation_error);
+        require(decision.value("decision", "") == "revise",
+                "native route did not receive the summary-removal revision");
+        return server_http_res_ptr();
+    };
+    send_frame(removal_fixture.control[0], {
+        {"version", 1}, {"id", 620}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", "turn-removed-historical-summary"},
+            {"messages", initial_messages},
+            {"tools", json::array()},
+            {"generation", json::object()},
+            {"conversation_id", "conversation-removed-historical-summary"},
+            {"context_source", source_snapshot},
+            {"context_summary_source", summary_source},
+            {"context_provenance", initial_provenance},
+        }},
+    });
+    json removal_terminal;
+    for (;;) {
+        const json frame = read_frame(removal_fixture.control[0]);
+        const uint64_t id = frame.value("id", uint64_t(0));
+        if (id == 620 && frame.value("event", "") == "turn_event") {
+            const json data = frame.at("data");
+            if (data.value("type", "") == "context_prepare") {
+                send_frame(removal_fixture.control[0], {
+                    {"version", 1}, {"id", 621}, {"command", "context_prepared"},
+                    {"payload", {
+                        {"model_turn_request_id", 620},
+                        {"turn_id", "turn-removed-historical-summary"},
+                        {"stage_id", data["stage_id"]},
+                        {"stage_sequence", 1},
+                        {"candidate_revision", 0},
+                        {"outcome", "ready"},
+                        {"messages", initial_messages},
+                        {"provenance", initial_provenance},
+                    }},
+                });
+            } else if (data.value("type", "") == "context_validate") {
+                send_frame(removal_fixture.control[0], {
+                    {"version", 1}, {"id", 622}, {"command", "context_decision"},
+                    {"payload", {
+                        {"model_turn_request_id", 620},
+                        {"turn_id", "turn-removed-historical-summary"},
+                        {"stage_id", data["stage_id"]},
+                        {"stage_sequence", 1},
+                        {"candidate_revision", 0},
+                        {"decision", "revise"},
+                        {"messages", json::array({current_user})},
+                        {"provenance", json::array({current_provenance})},
+                    }},
+                });
+            }
+        } else if ((id == 621 || id == 622) && frame.contains("ok")) {
+            require(frame.value("ok", false)
+                    && frame.at("result").value("accepted", false),
+                    "summary-removal Context reply was not acknowledged");
+        } else if (id == 620 && frame.contains("ok")) {
+            removal_terminal = frame;
+            break;
+        }
+    }
+    require(*removal_route_calls == 1
+            && !removal_terminal.value("ok", true)
+            && removal_terminal.at("error").value("code", "") == "invalid_context_provenance",
+            "native dispatcher allowed a later revision to remove the pinned historical summary");
+    removal_fixture.shutdown_worker(623);
 }
 
 void test_model_turn_rejects_invalid_context_source_payloads() {
