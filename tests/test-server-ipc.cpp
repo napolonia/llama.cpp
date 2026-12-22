@@ -1668,10 +1668,44 @@ void test_context_reply_rejects_mismatches_and_duplicates() {
     require(prepared_reply.value("outcome", "") == "ready",
             "native Context prepare waiter did not receive the accepted outcome");
 
+    const std::array<std::string, 3> policy_error_codes = {
+        "context_measurement_invalid",
+        "context_budget_exceeded",
+        "context_policy_unavailable",
+    };
+    uint64_t request_id = 309;
+    uint64_t stage_sequence = 9;
+    for (const auto & code : policy_error_codes) {
+        const std::string stage_id = "stage-policy-" + code;
+        require(fixture.ipc->begin_context_operation(
+                    300, "turn-context-validation", stage_id, stage_sequence, 0,
+                    server_ipc_context::context_gate::validate, error), error);
+        json failure = context_decision_payload(
+            300, "turn-context-validation", stage_id, stage_sequence, 0);
+        failure["decision"] = "fail";
+        failure["error"] = {
+            {"code", code},
+            {"message", "Context policy test failure."},
+            {"details", {{"model_position_count", 42}}},
+        };
+        const json response = send_reply(request_id++, "context_decision", failure);
+        require(response.value("ok", false)
+                && response.at("result").value("accepted", false),
+                "native IPC rejected managed Context policy error code " + code);
+        json failure_reply;
+        require(fixture.ipc->wait_for_context_reply(
+                    300, "turn-context-validation", stage_id, stage_sequence, 0,
+                    server_ipc_context::context_gate::validate, failure_reply, error), error);
+        require(failure_reply.value("decision", "") == "fail"
+                && failure_reply.value("error", json::object()).value("code", "") == code,
+                "native Context waiter did not receive managed policy error " + code);
+        ++stage_sequence;
+    }
+
     release_context_test_turn(gate);
     require(fixture.response_for(300).value("ok", false),
             "Context validation test model turn did not finish cleanly");
-    fixture.shutdown_worker(309);
+    fixture.shutdown_worker(312);
 }
 
 void test_context_cancellation_during_prepare_releases_pinned_source() {
