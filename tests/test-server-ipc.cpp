@@ -792,6 +792,12 @@ void test_model_turn_waits_for_tool_result_then_continues() {
     require(terminal.value("ok", false), "Worker-owned Tool continuation did not complete");
     require(terminal.at("result").at("message").at("content") == "The result is ready.",
             "Worker did not return the model's post-Tool final answer");
+    require(std::count_if(events.begin(), events.end(), [](const json & event) {
+        return event.value("type", "") == "context_prepare";
+    }) == 2, "initial and Tool-resumed stages did not each prepare exactly once");
+    require(std::count_if(events.begin(), events.end(), [](const json & event) {
+        return event.value("type", "") == "context_validate";
+    }) == 2, "initial and Tool-resumed stages did not each validate exactly once");
     require(*round == 2, "Worker did not perform exactly one continuation inference round");
     std::string released_conversation;
     json released_source;
