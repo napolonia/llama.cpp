@@ -1039,8 +1039,27 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
         }
     }
 
-    require(saw_prepare && saw_revision && saw_accept,
-            "Context revision lifecycle did not complete all expected exchanges");
+    if (!(saw_prepare && saw_revision && saw_accept)) {
+        std::string observed;
+        for (const auto & event : events) {
+            if (!observed.empty()) observed += ", ";
+            observed += event.value("type", std::string("unknown"));
+            if (event.contains("stage_sequence")) {
+                observed += "[stage=" + std::to_string(event["stage_sequence"].get<uint64_t>());
+                if (event.contains("candidate_revision")) {
+                    observed += ",revision=" + std::to_string(event["candidate_revision"].get<uint64_t>());
+                }
+                observed += "]";
+            }
+        }
+        throw std::runtime_error(
+            "Context revision lifecycle did not complete all expected exchanges "
+            "(prepare=" + std::string(saw_prepare ? "true" : "false")
+            + ", revise=" + (saw_revision ? "true" : "false")
+            + ", accept=" + (saw_accept ? "true" : "false")
+            + ", route_calls=" + std::to_string(*route_calls)
+            + ", events=[" + observed + "])");
+    }
     require(*route_calls == 2 && observed_messages->size() == 2,
             "a revised candidate did not re-enter the native chat route exactly once");
     require((*observed_messages)[0] == initial_messages,
