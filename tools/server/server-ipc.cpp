@@ -1105,6 +1105,40 @@ bool server_ipc_context::dispatch_model_turn(
             {}, {}, "/v1/chat/completions", "", generation.dump(), {},
             should_stop, active_request_id, {},
         };
+        if (has_context_source) {
+            auto context_control = std::make_shared<server_http_req::context_stage_control>();
+            context_control->model_turn_request_id = active_request_id;
+            context_control->turn_id = turn_id;
+            context_control->stage_id = stage_id;
+            context_control->stage_sequence = stage_sequence;
+            context_control->candidate_revision = candidate_revision;
+            context_control->validate = [this, &emit_event, &should_stop, active_request_id,
+                    turn_id, stage_id, stage_sequence, candidate_revision](
+                    const json & measurements, json & decision, std::string & error) {
+                if (!begin_context_operation(
+                        active_request_id, turn_id, stage_id, stage_sequence,
+                        candidate_revision, context_gate::validate, error)) {
+                    return false;
+                }
+                json event = {
+                    {"type", "context_validate"},
+                    {"stage_id", stage_id},
+                    {"stage_sequence", stage_sequence},
+                    {"candidate_revision", candidate_revision},
+                };
+                for (auto it = measurements.begin(); it != measurements.end(); ++it) {
+                    event[it.key()] = it.value();
+                }
+                if (!emit_event(std::move(event))) {
+                    error = "Failed to emit the native Context validation event.";
+                    return false;
+                }
+                return wait_for_context_reply(
+                    active_request_id, turn_id, stage_id, stage_sequence,
+                    candidate_revision, context_gate::validate, decision, error);
+            };
+            http_request.context_stage = std::move(context_control);
+        }
         server_http_res_ptr http_response;
         try {
             http_response = routes.post_chat_completions(http_request);
@@ -1130,7 +1164,19 @@ bool server_ipc_context::dispatch_model_turn(
                     && body_json["error"].contains("message") && body_json["error"]["message"].is_string()) {
                 message = body_json["error"]["message"].get<std::string>();
             }
-            make_error("inference_error", message + " (HTTP " + std::to_string(status) + ")");
+            if (!body_json.is_discarded() && body_json.is_object()
+                    && body_json.contains("error") && body_json["error"].is_object()
+                    && body_json["error"].contains("context_error")
+                    && valid_context_error(body_json["error"]["context_error"])) {
+                const json context_error = body_json["error"]["context_error"];
+                make_error(
+                    context_error.value("code", std::string("context_internal_error")),
+                    context_error.value("message", message));
+            } else if (should_stop()) {
+                make_error("cancelled", "Logical model turn was cancelled.");
+            } else {
+                make_error("inference_error", message + " (HTTP " + std::to_string(status) + ")");
+            }
             return true;
         }
         if (!http_response->is_stream()) {
