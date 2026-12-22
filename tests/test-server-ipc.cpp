@@ -1169,6 +1169,115 @@ void test_context_fail_decision_terminates_and_releases_pinned_source() {
     fixture.shutdown_worker(523);
 }
 
+void test_context_revision_rejects_modified_current_user_content() {
+    ipc_fixture fixture;
+    const json source_snapshot = context_source_test_snapshot();
+    const json messages = json::array({{{"role", "user"}, {"content", "The original user content."}}});
+    const json provenance = json::array({
+        {
+            {"kind", "canonical_history"},
+            {"message_id", source_snapshot["messages"][0]["message_id"]},
+            {"position", 0},
+            {"selection_kind", "current_user"},
+            {"source_fingerprint", source_snapshot["messages"][0]["fingerprint"]},
+            {"client_message_id", "client-current"},
+            {"role", "user"},
+        },
+    });
+    const json modified_messages = json::array({
+        {{"role", "user"}, {"content", "Changed user content."}},
+    });
+    auto route_calls = std::make_shared<int>(0);
+    fixture.routes.post_chat_completions = [route_calls](const server_http_req & req) {
+        ++(*route_calls);
+        json decision;
+        std::string validation_error;
+        require(req.context_stage->validate({
+            {"server_token_count", 10},
+            {"model_position_count", 10},
+            {"slot_context_capacity", 4096},
+            {"output_token_limit", 64},
+            {"modality", "text"},
+            {"mtmd_used", false},
+            {"media_position_count", nullptr},
+        }, decision, validation_error), validation_error);
+        require(decision.value("decision", "") == "revise",
+                "native route did not receive the invalid replacement candidate decision");
+        return server_http_res_ptr();
+    };
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 530}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", "turn-context-invalid-revision"},
+            {"messages", messages},
+            {"tools", json::array()},
+            {"generation", json::object()},
+            {"conversation_id", "conversation-invalid-revision"},
+            {"context_source", source_snapshot},
+            {"context_provenance", provenance},
+        }},
+    });
+
+    json terminal;
+    for (;;) {
+        const json frame = read_frame(fixture.control[0]);
+        const uint64_t id = frame.value("id", uint64_t(0));
+        if (id == 530 && frame.value("event", "") == "turn_event") {
+            const json data = frame.at("data");
+            if (data.value("type", "") == "context_prepare") {
+                send_frame(fixture.control[0], {
+                    {"version", 1}, {"id", 531}, {"command", "context_prepared"},
+                    {"payload", {
+                        {"model_turn_request_id", 530},
+                        {"turn_id", "turn-context-invalid-revision"},
+                        {"stage_id", data["stage_id"]},
+                        {"stage_sequence", data["stage_sequence"]},
+                        {"candidate_revision", 0},
+                        {"outcome", "ready"},
+                        {"messages", messages},
+                        {"provenance", provenance},
+                    }},
+                });
+            } else if (data.value("type", "") == "context_validate") {
+                send_frame(fixture.control[0], {
+                    {"version", 1}, {"id", 532}, {"command", "context_decision"},
+                    {"payload", {
+                        {"model_turn_request_id", 530},
+                        {"turn_id", "turn-context-invalid-revision"},
+                        {"stage_id", data["stage_id"]},
+                        {"stage_sequence", data["stage_sequence"]},
+                        {"candidate_revision", data["candidate_revision"]},
+                        {"decision", "revise"},
+                        {"messages", modified_messages},
+                        {"provenance", provenance},
+                    }},
+                });
+            }
+        } else if ((id == 531 || id == 532) && frame.contains("ok")) {
+            require(frame.value("ok", false)
+                    && frame.at("result").value("accepted", false),
+                    "Context revision request was not acknowledged before candidate validation");
+        } else if (id == 530 && frame.contains("ok")) {
+            terminal = frame;
+            break;
+        }
+    }
+
+    require(*route_calls == 1,
+            "native dispatcher re-entered the route with a revision that changed current-user content");
+    require(!terminal.value("ok", true)
+            && terminal.at("error").value("code", "") == "invalid_context_provenance",
+            "native dispatcher did not reject a revision that changed current-user content");
+    std::string released_conversation;
+    json released_source;
+    std::string released_error;
+    require(!fixture.ipc->get_turn_context_source(
+                "turn-context-invalid-revision", released_conversation, released_source, released_error),
+            "invalid revised logical turn retained its pinned source snapshot");
+    fixture.shutdown_worker(533);
+}
+
 void test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_rounds() {
     ipc_fixture fixture;
     auto round = std::make_shared<int>(0);
@@ -1688,6 +1797,7 @@ int main() {
         test_model_turn_waits_for_tool_result_then_continues();
         test_context_revision_rebuilds_route_and_rejects_stale_reply();
         test_context_fail_decision_terminates_and_releases_pinned_source();
+        test_context_revision_rejects_modified_current_user_content();
         test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_rounds();
         test_tool_result_rejects_unknown_and_duplicate_calls();
         test_turn_wait_wakes_on_cancellation();
