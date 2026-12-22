@@ -611,6 +611,21 @@ void test_model_turn_waits_for_tool_result_then_continues() {
     });
     fixture.routes.post_chat_completions = [round, &fixture, source_snapshot](const server_http_req & req) {
         const json payload = json::parse(req.body);
+        if (req.context_stage) {
+            json decision;
+            std::string validation_error;
+            require(req.context_stage->validate({
+                {"server_token_count", 17},
+                {"model_position_count", 19},
+                {"slot_context_capacity", 4096},
+                {"output_token_limit", 512},
+                {"modality", "multimodal"},
+                {"mtmd_used", true},
+                {"media_position_count", nullptr},
+            }, decision, validation_error), validation_error);
+            require(decision.value("decision", "") == "accept",
+                    "managed model-turn route did not receive the accepted Context validation decision");
+        }
         std::string pinned_conversation;
         json pinned_source;
         std::string source_error;
@@ -724,6 +739,32 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                         {"provenance", data["provenance"]},
                     }},
                 });
+            } else if (data.value("type", "") == "context_validate") {
+                const uint64_t stage_sequence = data.at("stage_sequence").get<uint64_t>();
+                require(data.at("stage_id") == "turn-tool:stage:" + std::to_string(stage_sequence),
+                        "Context validation event changed the stage identity");
+                require(data.at("candidate_revision") == 0,
+                        "initial and Tool-resumed validation must use candidate revision zero");
+                require(data.at("server_token_count") == 17
+                        && data.at("model_position_count") == 19
+                        && data.at("slot_context_capacity") == 4096
+                        && data.at("output_token_limit") == 512
+                        && data.at("modality") == "multimodal"
+                        && data.at("mtmd_used") == true
+                        && data.at("media_position_count").is_null(),
+                        "Context validation event did not preserve the distinct native measurement fields");
+                const uint64_t reply_id = 105 + stage_sequence;
+                send_frame(fixture.control[0], {
+                    {"version", 1}, {"id", reply_id}, {"command", "context_decision"},
+                    {"payload", {
+                        {"model_turn_request_id", 100},
+                        {"turn_id", "turn-tool"},
+                        {"stage_id", data["stage_id"]},
+                        {"stage_sequence", stage_sequence},
+                        {"candidate_revision", 0},
+                        {"decision", "accept"},
+                    }},
+                });
             } else if (data.value("type", "") == "tool_call" && !sent_result) {
                 require(data.at("tool_call_id") == "call-1", "Worker emitted the wrong Tool-call ID");
                 require(data.at("name") == "lookup" && data.at("arguments").at("q") == "x",
@@ -737,11 +778,11 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                 });
                 sent_result = true;
             }
-        } else if ((id == 103 || id == 104) && frame.contains("ok")) {
+        } else if ((id == 103 || id == 104 || id == 106 || id == 107) && frame.contains("ok")) {
             require(frame.value("ok", false)
                     && frame.at("result").value("accepted", false)
                     && frame.at("result").value("model_turn_request_id", uint64_t(0)) == 100,
-                    "native Context preparation reply was not correlated and acknowledged");
+                    "native Context reply was not correlated and acknowledged");
         } else if (id == 100 && frame.contains("ok")) {
             terminal = std::move(frame);
             break;
