@@ -1913,6 +1913,7 @@ int main() {
         test_turn_wait_wakes_on_cancellation();
         test_shutdown_wakes_turn_wait();
         test_context_reply_rejects_mismatches_and_duplicates();
+        test_context_cancellation_during_prepare_releases_pinned_source();
         test_context_wait_wakes_on_cancellation_and_peer_disconnect();
         test_sse_accumulator_reassembles_fragmented_tool_calls();
         test_sse_accumulator_emits_reasoning_and_text_in_order();
