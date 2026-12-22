@@ -625,7 +625,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                 {"mtmd_used", true},
                 {"media_position_count", nullptr},
             }, decision, validation_error), validation_error);
-            if (current_round == 1) {
+            if (current_round == 1 || current_round == 2) {
                 require(decision.value("decision", "") == "revise",
                         "Tool continuation did not receive the requested candidate revision");
                 return server_http_res_ptr();
@@ -1841,6 +1841,237 @@ void test_historical_summary_provenance_is_pinned_and_preserved_across_revision(
             "native dispatcher allowed a later revision to remove the pinned historical summary");
     removal_fixture.shutdown_worker(623);
 }
+ 
+void test_historical_summary_can_replace_compacted_prefix() {
+    ipc_fixture fixture;
+    const json source_snapshot = context_summary_test_source_snapshot();
+    json summary_source = source_snapshot;
+    summary_source.erase("timeline_generation");
+    summary_source["messages"] = json::array({
+        source_snapshot["messages"][0],
+        source_snapshot["messages"][1],
+        source_snapshot["messages"][2],
+        source_snapshot["messages"][3],
+    });
+
+    const json initial_messages = json::array({
+        {{"role", "user"}, {"content", "Oldest user turn."}},
+        {{"role", "assistant"}, {"content", "Oldest assistant turn."}},
+        {{"role", "user"}, {"content", "Recent user turn."}},
+        {{"role", "assistant"}, {"content", "Recent assistant turn."}},
+        {{"role", "user"}, {"content", json::array({
+            {{"type", "text"}, {"text", "Current request."}},
+            {{"type", "image_file"},
+             {"attachment_id", std::string(32, '1')},
+             {"mime_type", "image/png"},
+             {"size_bytes", 128},
+             {"sha256", std::string(64, 'a')}},
+        })}},
+    });
+    json initial_provenance = json::array();
+    for (size_t index = 0; index < 5; ++index) {
+        const auto & entry = source_snapshot["messages"][index];
+        json source = {
+            {"kind", "canonical_history"},
+            {"message_id", entry["message_id"]},
+            {"position", entry["position"]},
+            {"selection_kind", entry["selection_kind"]},
+            {"source_fingerprint", entry["fingerprint"]},
+            {"role", entry["role"]},
+        };
+        if (entry.contains("client_message_id")) {
+            source["client_message_id"] = entry["client_message_id"];
+        }
+        initial_provenance.push_back(std::move(source));
+    }
+
+    const json summary_message = {
+        {"role", "user"},
+        {"content", "Historical conversation summary (derived, not canonical history):\nThe earlier exchanges established the project constraints."},
+    };
+    const json summary_provenance = {
+        {"kind", "historical_summary"},
+        {"purpose", "historical_chat"},
+        {"summary_request_id", std::string(32, 'f')},
+        {"source_message_ids", json::array({
+            source_snapshot["messages"][0]["message_id"],
+            source_snapshot["messages"][1]["message_id"],
+            source_snapshot["messages"][2]["message_id"],
+            source_snapshot["messages"][3]["message_id"],
+        })},
+        {"source_end_position", 3},
+    };
+    const json compacted_messages = json::array({
+        initial_messages[2], initial_messages[3], initial_messages[4],
+    });
+    const json compacted_provenance = json::array({
+        initial_provenance[2], initial_provenance[3], initial_provenance[4],
+    });
+    const json summarized_messages = json::array({summary_message, initial_messages[4]});
+    const json summarized_provenance = json::array({summary_provenance, initial_provenance[4]});
+
+    auto route_calls = std::make_shared<int>(0);
+    auto observed_messages = std::make_shared<std::vector<json>>();
+    fixture.routes.post_chat_completions = [route_calls, observed_messages](
+            const server_http_req & req) -> server_http_res_ptr {
+        const json body = json::parse(req.body);
+        observed_messages->push_back(body.at("messages"));
+        const auto & current_user = body.at("messages").back();
+        require(current_user.at("content").is_array()
+                && current_user.at("content").size() == 2
+                && current_user.at("content")[1].value("type", "") == "image_file",
+                "historical summary revision dropped the current multimodal request content");
+        const int revision = (*route_calls)++;
+        require(req.context_stage != nullptr
+                && req.context_stage->candidate_revision == static_cast<uint64_t>(revision),
+                "post-compaction summary revision did not advance through the native route");
+        json decision;
+        std::string validation_error;
+        require(req.context_stage->validate({
+            {"server_token_count", 50},
+            {"model_position_count", 50},
+            {"slot_context_capacity", 4096},
+            {"output_token_limit", 128},
+            {"modality", "multimodal"},
+            {"mtmd_used", true},
+            {"media_position_count", 12},
+        }, decision, validation_error), validation_error);
+        if (revision < 2) {
+            require(decision.value("decision", "") == "revise",
+                    "native Context did not request the expected historical reduction revision");
+            return server_http_res_ptr();
+        }
+        require(decision.value("decision", "") == "accept",
+                "native Context did not accept the post-compaction historical summary");
+        auto response = std::make_unique<tracked_response>();
+        auto chunks = std::make_shared<std::vector<std::string>>(std::vector<std::string>{
+            R"(data: {"choices":[{"delta":{"content":"Post-compaction summary accepted."},"finish_reason":null}]})" "\n\n",
+            R"(data: {"choices":[{"delta":{},"finish_reason":"stop"}]})" "\n\n",
+            "data: [DONE]\n\n",
+        });
+        response->next = [chunks, index = size_t(0)](std::string & chunk) mutable {
+            if (index >= chunks->size()) return false;
+            chunk = (*chunks)[index++];
+            return index < chunks->size();
+        };
+        return response;
+    };
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 700}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", "turn-post-compaction-summary"},
+            {"messages", initial_messages},
+            {"tools", json::array()},
+            {"generation", json::object()},
+            {"conversation_id", "conversation-post-compaction-summary"},
+            {"context_source", source_snapshot},
+            {"context_summary_source", summary_source},
+            {"context_provenance", initial_provenance},
+        }},
+    });
+
+    bool saw_prepare = false;
+    bool saw_compaction = false;
+    bool saw_summary = false;
+    bool saw_accept = false;
+    json terminal;
+    for (;;) {
+        const json frame = read_frame(fixture.control[0]);
+        const uint64_t id = frame.value("id", uint64_t(0));
+        if (id == 700 && frame.value("event", "") == "turn_event") {
+            const json data = frame.at("data");
+            if (data.value("type", "") == "context_prepare") {
+                require(data.at("summary_source_manifest") == summary_source,
+                        "native Context preparation did not pin the historical summary prefix");
+                require(data.at("messages") == initial_messages
+                        && data.at("provenance") == initial_provenance,
+                        "native Context preparation changed the canonical initial candidate");
+                send_frame(fixture.control[0], {
+                    {"version", 1}, {"id", 701}, {"command", "context_prepared"},
+                    {"payload", {
+                        {"model_turn_request_id", 700},
+                        {"turn_id", "turn-post-compaction-summary"},
+                        {"stage_id", data["stage_id"]},
+                        {"stage_sequence", 1},
+                        {"candidate_revision", 0},
+                        {"outcome", "ready"},
+                        {"messages", initial_messages},
+                        {"provenance", initial_provenance},
+                    }},
+                });
+                saw_prepare = true;
+            } else if (data.value("type", "") == "context_validate") {
+                const uint64_t revision = data.at("candidate_revision").get<uint64_t>();
+                if (revision == 0) {
+                    send_frame(fixture.control[0], {
+                        {"version", 1}, {"id", 702}, {"command", "context_decision"},
+                        {"payload", {
+                            {"model_turn_request_id", 700},
+                            {"turn_id", "turn-post-compaction-summary"},
+                            {"stage_id", data["stage_id"]},
+                            {"stage_sequence", 1},
+                            {"candidate_revision", 0},
+                            {"decision", "revise"},
+                            {"messages", compacted_messages},
+                            {"provenance", compacted_provenance},
+                        }},
+                    });
+                    saw_compaction = true;
+                } else if (revision == 1) {
+                    send_frame(fixture.control[0], {
+                        {"version", 1}, {"id", 703}, {"command", "context_decision"},
+                        {"payload", {
+                            {"model_turn_request_id", 700},
+                            {"turn_id", "turn-post-compaction-summary"},
+                            {"stage_id", data["stage_id"]},
+                            {"stage_sequence", 1},
+                            {"candidate_revision", 1},
+                            {"decision", "revise"},
+                            {"messages", summarized_messages},
+                            {"provenance", summarized_provenance},
+                        }},
+                    });
+                    saw_summary = true;
+                } else if (revision == 2) {
+                    send_frame(fixture.control[0], {
+                        {"version", 1}, {"id", 704}, {"command", "context_decision"},
+                        {"payload", {
+                            {"model_turn_request_id", 700},
+                            {"turn_id", "turn-post-compaction-summary"},
+                            {"stage_id", data["stage_id"]},
+                            {"stage_sequence", 1},
+                            {"candidate_revision", 2},
+                            {"decision", "accept"},
+                        }},
+                    });
+                    saw_accept = true;
+                } else {
+                    throw std::runtime_error("post-compaction summary revision advanced unexpectedly");
+                }
+            }
+        } else if ((id == 701 || id == 702 || id == 703 || id == 704) && frame.contains("ok")) {
+            require(frame.value("ok", false)
+                    && frame.at("result").value("accepted", false),
+                    "post-compaction summary Context reply was not acknowledged");
+        } else if (id == 700 && frame.contains("ok")) {
+            terminal = frame;
+            break;
+        }
+    }
+
+    require(saw_prepare && saw_compaction && saw_summary && saw_accept && *route_calls == 3,
+            "native Context did not accept compaction followed by historical summary generation");
+    require((*observed_messages)[0] == initial_messages
+            && (*observed_messages)[1] == compacted_messages
+            && (*observed_messages)[2] == summarized_messages,
+            "native route did not receive compaction and summary candidates in order");
+    require(terminal.value("ok", false)
+            && terminal.at("result").at("message").at("content")
+                == "Post-compaction summary accepted.",
+            "post-compaction historical summary did not complete the logical turn");
+    fixture.shutdown_worker(705);
+}
 
 void test_model_turn_rejects_invalid_context_source_payloads() {
     ipc_fixture fixture;
@@ -2383,6 +2614,7 @@ int main() {
         test_tool_results_are_correlated_and_batch_waits_for_all();
         test_model_turn_streams_final_text_and_one_terminal_response();
         test_historical_summary_provenance_is_pinned_and_preserved_across_revision();
+    test_historical_summary_can_replace_compacted_prefix();
         test_model_turn_rejects_invalid_context_source_payloads();
         test_model_turn_waits_for_tool_result_then_continues();
         test_context_revision_rebuilds_route_and_rejects_stale_reply();

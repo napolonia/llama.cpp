@@ -36,6 +36,7 @@ const bool FLIP            = (Flags & 64) != 0;
 const bool FLIP_DIRECT     = (Flags & 128) != 0;
 const bool USE_BIAS        = BiasBins != 0;
 const bool USE_KV_ROWS     = (Flags & 512) != 0;
+const bool KV_INTERLEAVE   = (Flags & 1024) != 0;
 const bool GATHER_KV       = USE_SPARSE || USE_KV_ROWS;
 
 // Round up head sizes to a multiple of 16, for coopmat1/coopmat2 paths
@@ -171,7 +172,10 @@ uint32_t i, N, KV, split_k_index, Tr, start_j, end_j,
 
 #ifdef FA_KV_ROWS_SHMEM
 const uint32_t kv_rows_sh_size = !USE_KV_ROWS ? 4 : (Bc >= 128 ? Bc : 128);
-shared uint32_t kv_rows_sh[kv_rows_sh_size];
+#ifndef FA_KV_ROWS_SH_EXTRA
+#define FA_KV_ROWS_SH_EXTRA 0
+#endif
+shared uint32_t kv_rows_sh[kv_rows_sh_size + FA_KV_ROWS_SH_EXTRA];
 uint32_t kv_rows_sh_base = 0x80000000u;
 const uint32_t FA_KV_ROW_INVALID = 0xFFFFFFFFu;
 #endif
