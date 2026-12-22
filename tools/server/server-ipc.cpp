@@ -1168,6 +1168,7 @@ bool server_ipc_context::dispatch_model_turn(
                     {"candidate_revision", candidate_revision},
                     {"conversation_id", conversation_id},
                     {"source_manifest", context_source},
+                    {"summary_source_manifest", payload.value("context_summary_source", json())},
                     {"messages", messages},
                     {"provenance", context_provenance},
                     {"instructions", {{"messages", std::move(instructions)}}},
