@@ -5880,7 +5880,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                     {"code", 409},
                     {"message", message},
                     {"context_error", {
-                        {"code", "context_revision_pending"},
+                        {"code", "unsupported_content"},
                         {"message", message},
                     }},
                 });
