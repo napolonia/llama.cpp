@@ -963,6 +963,17 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
                         && data.at("stage_sequence") == 1
                         && data.at("candidate_revision") == 0,
                         "initial Context preparation used incorrect stage correlation");
+                require(data.at("conversation_id") == "conversation-revision"
+                        && data.at("source_manifest") == source_snapshot,
+                        "initial Context preparation did not retain the pinned conversation/source identity");
+                require(data.at("messages") == initial_messages
+                        && data.at("provenance") == initial_provenance,
+                        "initial Context preparation changed the structured candidate or provenance");
+                require(data.at("instructions").at("messages") == json::array({instruction})
+                        && data.at("request_config").at("tools") == json::array()
+                        && data.at("request_config").at("generation") == json::object()
+                        && data.at("dependencies").at("items") == source_snapshot["dependencies"],
+                        "initial Context preparation did not preserve its instruction, request-config or dependency envelopes");
                 send_frame(fixture.control[0], {
                     {"version", 1}, {"id", 501}, {"command", "context_prepared"},
                     {"payload", {
