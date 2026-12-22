@@ -65,6 +65,8 @@ struct server_http_req {
         std::string stage_id;
         uint64_t stage_sequence = 0;
         uint64_t candidate_revision = 0;
+        // The dispatcher inspects this result before interpreting the route response.
+        std::shared_ptr<common_json> decision;
         std::function<bool(const common_json &, common_json &, std::string &)> validate;
     };
     std::shared_ptr<const context_stage_control> context_stage;
