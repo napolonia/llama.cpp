@@ -5814,6 +5814,92 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             tasks.push_back(std::move(task));
         }
 
+        if (req.context_stage) {
+            if (!req.context_stage->validate || tasks.empty()) {
+                res->error({
+                    {"code", 500},
+                    {"message", "Managed Context validation control is unavailable or has no processed task."},
+                    {"context_error", {
+                        {"code", "context_internal_error"},
+                        {"message", "Managed Context validation control is unavailable or has no processed task."},
+                    }},
+                });
+                return res;
+            }
+
+            // This is the authoritative post-template, post-media/tokenization,
+            // post-parameter-evaluation boundary. Do not move this before task
+            // construction: these values describe the task that would be posted.
+            const server_task & task = tasks.front();
+            const bool mtmd_used = res_type != TASK_RESPONSE_TYPE_NONE && ctx_server.mctx != nullptr;
+            const json measurements = {
+                {"server_token_count", task.tokens.size()},
+                {"model_position_count", task.tokens.pos_next()},
+                {"slot_context_capacity", meta->slot_n_ctx},
+                {"output_token_limit", task.params.n_predict},
+                {"modality", files.empty() ? "text" : "multimodal"},
+                {"mtmd_used", mtmd_used},
+                {"media_position_count", nullptr},
+            };
+
+            json decision;
+            std::string validation_error;
+            if (!req.context_stage->validate(measurements, decision, validation_error)) {
+                if (req.should_stop()) {
+                    return res;
+                }
+                res->error({
+                    {"code", 500},
+                    {"message", validation_error.empty()
+                        ? "Managed Context validation could not be completed."
+                        : validation_error},
+                    {"context_error", {
+                        {"code", "context_internal_error"},
+                        {"message", validation_error.empty()
+                            ? "Managed Context validation could not be completed."
+                            : validation_error},
+                    }},
+                });
+                return res;
+            }
+
+            const std::string outcome = decision.value("decision", std::string());
+            if (outcome == "fail") {
+                const json error = decision.value("error", json::object());
+                res->error({
+                    {"code", 409},
+                    {"message", error.value("message", std::string("Context validation rejected the candidate."))},
+                    {"context_error", error},
+                });
+                return res;
+            }
+            if (outcome == "revise") {
+                const std::string message =
+                    "Context requested a candidate revision; full-route revision handling is implemented in the next stage-gate group.";
+                res->error({
+                    {"code", 409},
+                    {"message", message},
+                    {"context_error", {
+                        {"code", "context_revision_pending"},
+                        {"message", message},
+                    }},
+                });
+                return res;
+            }
+            if (outcome != "accept") {
+                const std::string message = "Context validation returned an unsupported decision.";
+                res->error({
+                    {"code", 500},
+                    {"message", message},
+                    {"context_error", {
+                        {"code", "context_internal_error"},
+                        {"message", message},
+                    }},
+                });
+                return res;
+            }
+        }
+
         rd.post_tasks(std::move(tasks), chat_session);
     } catch (const std::exception & e) {
         res->error(format_error_response(e.what(), ERROR_TYPE_INVALID_REQUEST));
