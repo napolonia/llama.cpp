@@ -436,6 +436,17 @@ bool valid_context_candidate(
                     error = "Native Tool-result provenance must bind one Tool call, its active logical turn, and an explicit terminal status.";
                     return false;
                 }
+            } else if (origin == "native_tool_result_summary") {
+                if (role != "tool" || source["tool_call_ids"].size() != 1
+                        || !message.contains("tool_call_id")
+                        || message["tool_call_id"] != source["tool_call_ids"][0]
+                        || !source.contains("status") || source["status"] != "completed"
+                        || !source.contains("tool_name") || !valid_nonempty_string(source["tool_name"])
+                        || !source.contains("source_sha256") || !valid_lower_hex(source["source_sha256"], 64)
+                        || !source.contains("summary_request_id") || !valid_lower_hex(source["summary_request_id"], 32)) {
+                    error = "Active Tool-result summary provenance must bind one completed Tool call and its exact source identity.";
+                    return false;
+                }
             } else {
                 error = "Active-turn provenance contains an unsupported origin.";
                 return false;
@@ -473,8 +484,12 @@ bool valid_context_revision(
         for (size_t index = 0; index < messages.size(); ++index) {
             const auto & source = provenance[index];
             const std::string kind = source.value("kind", std::string());
+            const std::string origin = source.value("origin", std::string());
             const bool current_user = kind == "canonical_history"
                 && source.value("selection_kind", std::string()) == "current_user";
+            const bool replaceable_tool_result = kind == "active_turn_addition"
+                && (origin == "native_tool_result" || origin == "native_tool_result_summary")
+                && source.value("status", std::string()) == "completed";
             if (kind != "request_instruction" && kind != "active_turn_addition"
                     && kind != "historical_summary" && !current_user) {
                 continue;
@@ -483,11 +498,25 @@ bool valid_context_revision(
                 ++current_user_count;
             }
             json stable_provenance = source;
+            json stable_message = messages[index];
+            // Completed Tool results may be replaced by a source-bound summary,
+            // but their protocol slot and call identity remain protected.
+            if (replaceable_tool_result) {
+                stable_provenance = {
+                    {"kind", "active_tool_result_slot"},
+                    {"turn_id", source["turn_id"]},
+                    {"tool_call_id", messages[index].value("tool_call_id", std::string())},
+                };
+                stable_message = {
+                    {"role", "tool"},
+                    {"tool_call_id", messages[index].value("tool_call_id", std::string())},
+                };
+            }
             // Active-turn message indices legitimately shift when older canonical
             // history is removed. Their identities and message content do not.
             stable_provenance.erase("message_index");
             entries.push_back({
-                {"message", messages[index]},
+                {"message", std::move(stable_message)},
                 {"provenance", std::move(stable_provenance)},
             });
         }
@@ -507,15 +536,26 @@ bool valid_context_revision(
     // or reordered by a later revision.
     json previous_order = json::array();
     json revised_order = json::array();
-    for (const auto & source : previous_provenance) {
+    auto stable_order_source = [](const json & message, const json & source) {
         json stable_source = source;
         stable_source.erase("message_index");
-        previous_order.push_back(std::move(stable_source));
+        const std::string origin = source.value("origin", std::string());
+        if (source.value("kind", std::string()) == "active_turn_addition"
+                && (origin == "native_tool_result" || origin == "native_tool_result_summary")
+                && source.value("status", std::string()) == "completed") {
+            return json{
+                {"kind", "active_tool_result_slot"},
+                {"turn_id", source.value("turn_id", std::string())},
+                {"tool_call_id", message.value("tool_call_id", std::string())},
+            };
+        }
+        return stable_source;
+    };
+    for (size_t index = 0; index < previous_provenance.size(); ++index) {
+        previous_order.push_back(stable_order_source(previous_messages[index], previous_provenance[index]));
     }
-    for (const auto & source : revised_provenance) {
-        json stable_source = source;
-        stable_source.erase("message_index");
-        revised_order.push_back(std::move(stable_source));
+    for (size_t index = 0; index < revised_provenance.size(); ++index) {
+        revised_order.push_back(stable_order_source(revised_messages[index], revised_provenance[index]));
     }
     size_t previous_index = 0;
     for (const auto & revised_source : revised_order) {
