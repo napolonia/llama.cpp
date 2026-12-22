@@ -58,6 +58,16 @@ struct server_http_req {
     // Private worker IPC correlation and opt-in diagnostic event sink.
     uint64_t ipc_request_id = 0;
     std::function<void(const common_json &)> diagnostic_sink;
+    // Request-scoped private control used only by managed betterVRAMd model turns.
+    struct context_stage_control {
+        uint64_t model_turn_request_id = 0;
+        std::string turn_id;
+        std::string stage_id;
+        uint64_t stage_sequence = 0;
+        uint64_t candidate_revision = 0;
+        std::function<bool(const json &, json &, std::string &)> validate;
+    };
+    std::shared_ptr<const context_stage_control> context_stage;
 
     std::string get_param(const std::string & key, const std::string & def = "") const {
         auto it = params.find(key);
