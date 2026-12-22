@@ -1018,10 +1018,10 @@ bool server_ipc_context::dispatch_model_turn(
             make_error("cancelled", "Logical model turn was cancelled.");
             return true;
         }
+        ++stage_sequence;
+        const uint64_t candidate_revision = 0;
+        const std::string stage_id = turn_id + ":stage:" + std::to_string(stage_sequence);
         if (has_context_source) {
-            ++stage_sequence;
-            const uint64_t candidate_revision = 0;
-            const std::string stage_id = turn_id + ":stage:" + std::to_string(stage_sequence);
             if (!valid_context_candidate(messages, context_provenance, context_source, source_error)) {
                 make_error("invalid_context_provenance", source_error);
                 return true;
