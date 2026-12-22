@@ -611,6 +611,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
     });
     fixture.routes.post_chat_completions = [round, &fixture, source_snapshot](const server_http_req & req) {
         const json payload = json::parse(req.body);
+        const int current_round = (*round)++;
         if (req.context_stage) {
             json decision;
             std::string validation_error;
@@ -623,6 +624,11 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                 {"mtmd_used", true},
                 {"media_position_count", nullptr},
             }, decision, validation_error), validation_error);
+            if (current_round == 1) {
+                require(decision.value("decision", "") == "revise",
+                        "Tool continuation did not receive the requested candidate revision");
+                return server_http_res_ptr();
+            }
             require(decision.value("decision", "") == "accept",
                     "managed model-turn route did not receive the accepted Context validation decision");
         }
@@ -635,12 +641,12 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                 "logical Tool continuation lost its pinned conversation identity");
         require(pinned_source == source_snapshot,
                 "logical Tool continuation changed its pinned canonical source snapshot");
-        if ((*round) == 0) {
+        if (current_round == 0) {
             pinned_source["messages"][0]["fingerprint"] = std::string(64, 'b');
         }
         auto response = std::make_unique<tracked_response>();
         auto chunks = std::make_shared<std::vector<std::string>>();
-        if ((*round)++ == 0) {
+        if (current_round == 0) {
             require(payload.at("messages").size() == 1, "first model-turn round received unexpected messages");
             const json tool_delta = json::parse(
                 R"json({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"x\"}"}}]},"finish_reason":"tool_calls"}]})json");
@@ -743,8 +749,9 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                 const uint64_t stage_sequence = data.at("stage_sequence").get<uint64_t>();
                 require(data.at("stage_id") == "turn-tool:stage:" + std::to_string(stage_sequence),
                         "Context validation event changed the stage identity");
-                require(data.at("candidate_revision") == 0,
-                        "initial and Tool-resumed validation must use candidate revision zero");
+                const uint64_t candidate_revision = data.at("candidate_revision").get<uint64_t>();
+                require(candidate_revision <= 1,
+                        "Tool continuation candidate revision advanced more than once");
                 require(data.at("server_token_count") == 17
                         && data.at("model_position_count") == 19
                         && data.at("slot_context_capacity") == 4096
@@ -753,17 +760,24 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                         && data.at("mtmd_used") == true
                         && data.at("media_position_count").is_null(),
                         "Context validation event did not preserve the distinct native measurement fields");
-                const uint64_t reply_id = 105 + stage_sequence;
+                const uint64_t reply_id = 105 + stage_sequence + (candidate_revision > 0 ? 1 : 0);
+                json decision_payload = {
+                    {"model_turn_request_id", 100},
+                    {"turn_id", "turn-tool"},
+                    {"stage_id", data["stage_id"]},
+                    {"stage_sequence", stage_sequence},
+                    {"candidate_revision", candidate_revision},
+                };
+                if (stage_sequence == 2 && candidate_revision == 0) {
+                    decision_payload["decision"] = "revise";
+                    decision_payload["messages"] = data["messages"];
+                    decision_payload["provenance"] = data["provenance"];
+                } else {
+                    decision_payload["decision"] = "accept";
+                }
                 send_frame(fixture.control[0], {
                     {"version", 1}, {"id", reply_id}, {"command", "context_decision"},
-                    {"payload", {
-                        {"model_turn_request_id", 100},
-                        {"turn_id", "turn-tool"},
-                        {"stage_id", data["stage_id"]},
-                        {"stage_sequence", stage_sequence},
-                        {"candidate_revision", 0},
-                        {"decision", "accept"},
-                    }},
+                    {"payload", std::move(decision_payload)},
                 });
             } else if (data.value("type", "") == "tool_call" && !sent_result) {
                 require(data.at("tool_call_id") == "call-1", "Worker emitted the wrong Tool-call ID");
@@ -778,7 +792,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                 });
                 sent_result = true;
             }
-        } else if ((id == 103 || id == 104 || id == 106 || id == 107) && frame.contains("ok")) {
+        } else if ((id == 103 || id == 104 || id == 106 || id == 107 || id == 108) && frame.contains("ok")) {
             require(frame.value("ok", false)
                     && frame.at("result").value("accepted", false)
                     && frame.at("result").value("model_turn_request_id", uint64_t(0)) == 100,
@@ -797,8 +811,8 @@ void test_model_turn_waits_for_tool_result_then_continues() {
     }) == 2, "initial and Tool-resumed stages did not each prepare exactly once");
     require(std::count_if(events.begin(), events.end(), [](const json & event) {
         return event.value("type", "") == "context_validate";
-    }) == 2, "initial and Tool-resumed stages did not each validate exactly once");
-    require(*round == 2, "Worker did not perform exactly one continuation inference round");
+    }) == 3, "initial and Tool-resumed candidates did not each validate in stage/revision order");
+    require(*round == 3, "Worker did not rebuild the Tool continuation exactly once before completing");
     std::string released_conversation;
     json released_source;
     std::string released_error;
