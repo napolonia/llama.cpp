@@ -515,7 +515,9 @@ bool valid_context_revision(
                     && previous_source.value("summary_request_id", std::string())
                         == revised_source.value("summary_request_id", std::string())
                     && previous_source.value("tool_name", std::string())
-                        == revised_source.value("tool_name", std::string());
+                        == revised_source.value("tool_name", std::string())
+                    && previous_messages[previous_index].value("content", json())
+                        == revised_messages[revised_index].value("content", json());
             }
             if (matched_completed_source) {
                 break;
@@ -523,6 +525,32 @@ bool valid_context_revision(
         }
         if (!matched_completed_source) {
             error = "A derived active Tool-result summary must replace or preserve the same completed Tool-result source.";
+            return false;
+        }
+    }
+
+    for (size_t previous_index = 0; previous_index < previous_provenance.size(); ++previous_index) {
+        const auto & previous_source = previous_provenance[previous_index];
+        if (previous_source.value("origin", std::string()) != "native_tool_result_summary") {
+            continue;
+        }
+        const std::string call_id = previous_messages[previous_index].value("tool_call_id", std::string());
+        const bool retained = std::any_of(
+            revised_provenance.begin(), revised_provenance.end(),
+            [&](const json & revised_source) {
+                const size_t revised_index = static_cast<size_t>(&revised_source - revised_provenance.data());
+                return revised_source.value("origin", std::string()) == "native_tool_result_summary"
+                    && revised_source.value("tool_call_ids", json::array()).size() == 1
+                    && revised_source["tool_call_ids"][0] == call_id
+                    && revised_source.value("source_sha256", std::string())
+                        == previous_source.value("source_sha256", std::string())
+                    && revised_source.value("summary_request_id", std::string())
+                        == previous_source.value("summary_request_id", std::string())
+                    && revised_messages[revised_index].value("content", json())
+                        == previous_messages[previous_index].value("content", json());
+            });
+        if (!retained) {
+            error = "A previously applied active Tool-result summary must remain unchanged across candidate revisions.";
             return false;
         }
     }
