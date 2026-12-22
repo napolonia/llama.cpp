@@ -1185,6 +1185,12 @@ bool server_ipc_context::dispatch_model_turn(
                 static_cast<unsigned long long>(active_request_id),
                 turn_id.c_str(),
                 generation.dump().c_str());
+        // Keep the request object alive through response streaming: response
+        // generators retain its address until on_complete().
+        server_http_req http_request{
+            {}, {}, "/v1/chat/completions", "", generation.dump(), {},
+            should_stop, active_request_id, {},
+        };
         server_http_res_ptr http_response;
         for (;;) {
             if (should_stop()) {
@@ -1193,11 +1199,9 @@ bool server_ipc_context::dispatch_model_turn(
                 return true;
             }
 
+            http_request.body = generation.dump();
+            http_request.context_stage.reset();
             auto context_decision = std::make_shared<json>();
-            server_http_req http_request{
-                {}, {}, "/v1/chat/completions", "", generation.dump(), {},
-                should_stop, active_request_id, {},
-            };
             if (has_context_source) {
                 auto context_control = std::make_shared<server_http_req::context_stage_control>();
                 context_control->model_turn_request_id = active_request_id;
