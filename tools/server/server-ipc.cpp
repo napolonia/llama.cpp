@@ -1020,7 +1020,7 @@ bool server_ipc_context::dispatch_model_turn(
             return true;
         }
         ++stage_sequence;
-        const uint64_t candidate_revision = 0;
+        uint64_t candidate_revision = 0;
         const std::string stage_id = turn_id + ":stage:" + std::to_string(stage_sequence);
         if (has_context_source) {
             if (!valid_context_candidate(messages, context_provenance, context_source, source_error)) {
@@ -1103,7 +1103,6 @@ bool server_ipc_context::dispatch_model_turn(
                 turn_id.c_str(),
                 generation.dump().c_str());
         server_http_res_ptr http_response;
-        uint64_t candidate_revision = 0;
         for (;;) {
             if (should_stop()) {
                 make_error(stopping.load() ? "worker_stopping" : "cancelled",
