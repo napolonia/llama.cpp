@@ -422,12 +422,24 @@ bool valid_context_candidate(
                 return false;
             }
             if (origin == "native_tool_call") {
-                if (role != "assistant" || source["tool_call_ids"].empty()) {
-                    error = "Native Tool-call provenance must identify an assistant Tool-call message.";
+                if (role != "assistant" || source["tool_call_ids"].empty()
+                        || !message.contains("tool_calls") || !message["tool_calls"].is_array()
+                        || message["tool_calls"].size() != source["tool_call_ids"].size()) {
+                    error = "Native Tool-call provenance must identify the assistant message's exact Tool-call list.";
                     return false;
+                }
+                for (size_t call_index = 0; call_index < source["tool_call_ids"].size(); ++call_index) {
+                    if (!message["tool_calls"][call_index].is_object()
+                            || !message["tool_calls"][call_index].contains("id")
+                            || message["tool_calls"][call_index]["id"] != source["tool_call_ids"][call_index]) {
+                        error = "Native Tool-call provenance does not match the assistant message's Tool-call IDs.";
+                        return false;
+                    }
                 }
             } else if (origin == "native_tool_result") {
                 if (role != "tool" || source["tool_call_ids"].size() != 1
+                        || !message.contains("tool_call_id")
+                        || message["tool_call_id"] != source["tool_call_ids"][0]
                         || !source.contains("status")
                         || !source["status"].is_string()
                         || (source["status"] != "completed"
@@ -437,7 +449,8 @@ bool valid_context_candidate(
                     return false;
                 }
             } else if (origin == "native_tool_result_summary") {
-                if (role != "tool" || source["tool_call_ids"].size() != 1
+                if (role != "tool" || !message.contains("content") || !message["content"].is_string()
+                        || source["tool_call_ids"].size() != 1
                         || !message.contains("tool_call_id")
                         || message["tool_call_id"] != source["tool_call_ids"][0]
                         || !source.contains("status") || source["status"] != "completed"
