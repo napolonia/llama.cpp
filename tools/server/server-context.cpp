@@ -7830,17 +7830,29 @@ std::unique_ptr<server_res_generator> server_routes::handle_count_tokens(const s
     // SRV_DBG("prompt = %s\n", prompt.dump().c_str());
 
     // TODO @ngxson : refactor this code block, move this to server-common and reuse it in other places
-    size_t n_tokens;
+    size_t n_tokens = 0;
+    int64_t model_position_count = 0;
     if (ctx_server.mctx != nullptr) {
         if (!prompt.is_string()) {
             throw std::runtime_error("for mtmd, input prompt must be a string.");
         }
-        n_tokens = process_mtmd_prompt(ctx_server.mctx, prompt.get<std::string>(), files, ctx_server.init_opt, true).size();
+        const server_tokens tokens = process_mtmd_prompt(
+            ctx_server.mctx,
+            prompt.get<std::string>(),
+            files,
+            ctx_server.init_opt,
+            true);
+        n_tokens = tokens.size();
+        model_position_count = tokens.pos_next();
     } else {
         n_tokens = tokenize_mixed(ctx_server.vocab, prompt, true, true).size();
+        model_position_count = static_cast<int64_t>(n_tokens);
     }
 
-    json response = {{"input_tokens", static_cast<int64_t>(n_tokens)}};
+    json response = {
+        {"input_tokens", static_cast<int64_t>(n_tokens)},
+        {"model_position_count", model_position_count},
+    };
     if (is_oai) {
         response["object"] = "response.input_tokens";
     }
