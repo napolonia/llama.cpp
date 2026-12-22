@@ -846,6 +846,9 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
         },
         source_snapshot["messages"][0],
     });
+    // The prepended historical source row shifts the current user's canonical
+    // position; keep the source manifest and candidate provenance aligned.
+    source_snapshot["messages"][1]["position"] = 1;
 
     const json instruction = {{"role", "system"}, {"content", "Keep the answer concise."}};
     const json historical = {{"role", "assistant"}, {"content", "An old exchange."}};
