@@ -1181,8 +1181,17 @@ void test_context_fail_decision_terminates_and_releases_pinned_source() {
                         {"candidate_revision", data["candidate_revision"]},
                         {"decision", "fail"},
                         {"error", {
-                            {"code", "context_too_large"},
+                            {"code", "context_budget_exceeded"},
                             {"message", "The candidate exceeds the configured usable context budget."},
+                            {"details", {
+                                {"model_position_count", 4200},
+                                {"usable_input_budget", 4000},
+                                {"slot_context_capacity", 8192},
+                                {"output_token_limit", 2048},
+                                {"safety_margin_tokens", 410},
+                                {"protected_recent_turns", 2},
+                                {"compacted_turn_count", 3},
+                            }},
                         }},
                     }},
                 });
@@ -1200,8 +1209,17 @@ void test_context_fail_decision_terminates_and_releases_pinned_source() {
     require(saw_prepare && saw_validate && *route_calls == 1,
             "terminal Context failure did not stop after the single gated route invocation");
     require(!terminal.value("ok", true)
-            && terminal.at("error").value("code", "") == "context_too_large",
-            "native dispatcher did not preserve the typed Context failure");
+            && terminal.at("error").value("code", "") == "context_budget_exceeded"
+            && terminal.at("error").at("details") == json({
+                {"model_position_count", 4200},
+                {"usable_input_budget", 4000},
+                {"slot_context_capacity", 8192},
+                {"output_token_limit", 2048},
+                {"safety_margin_tokens", 410},
+                {"protected_recent_turns", 2},
+                {"compacted_turn_count", 3},
+            }),
+            "native dispatcher did not preserve the typed Context failure and numeric diagnostics");
     std::string released_conversation;
     json released_source;
     std::string released_error;
