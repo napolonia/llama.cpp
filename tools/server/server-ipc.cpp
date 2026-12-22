@@ -1951,6 +1951,9 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     } else if (command == "tokenize") {
         handler = routes.post_tokenize;
         path = "/tokenize";
+    } else if (command == "chat_completion_input_tokens") {
+        handler = routes.post_chat_completions_tok;
+        path = "/v1/chat/completions/input_tokens";
     } else if (command == "props") {
         // Model/template capabilities are available even while the worker sleeps.
         handler = routes.get_props;
