@@ -10,6 +10,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <limits>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -1101,97 +1102,176 @@ bool server_ipc_context::dispatch_model_turn(
                 static_cast<unsigned long long>(active_request_id),
                 turn_id.c_str(),
                 generation.dump().c_str());
-        server_http_req http_request{
-            {}, {}, "/v1/chat/completions", "", generation.dump(), {},
-            should_stop, active_request_id, {},
-        };
-        if (has_context_source) {
-            auto context_control = std::make_shared<server_http_req::context_stage_control>();
-            context_control->model_turn_request_id = active_request_id;
-            context_control->turn_id = turn_id;
-            context_control->stage_id = stage_id;
-            context_control->stage_sequence = stage_sequence;
-            context_control->candidate_revision = candidate_revision;
-            context_control->validate = [this, &emit_event, active_request_id,
-                    turn_id, stage_id, stage_sequence, candidate_revision](
-                    const json & measurements, json & decision, std::string & error) {
-                if (!begin_context_operation(
-                        active_request_id, turn_id, stage_id, stage_sequence,
-                        candidate_revision, context_gate::validate, error)) {
-                    return false;
-                }
-                json event = {
-                    {"type", "context_validate"},
-                    {"stage_id", stage_id},
-                    {"stage_sequence", stage_sequence},
-                    {"candidate_revision", candidate_revision},
-                };
-                for (auto it = measurements.begin(); it != measurements.end(); ++it) {
-                    event[it.key()] = it.value();
-                }
-                if (!emit_event(std::move(event))) {
-                    error = "Failed to emit the native Context validation event.";
-                    return false;
-                }
-                return wait_for_context_reply(
-                    active_request_id, turn_id, stage_id, stage_sequence,
-                    candidate_revision, context_gate::validate, decision, error);
-            };
-            http_request.context_stage = std::move(context_control);
-        }
         server_http_res_ptr http_response;
-        try {
-            http_response = routes.post_chat_completions(http_request);
-        } catch (const std::exception & e) {
-            make_error("worker_exception", e.what());
-            return true;
-        } catch (...) {
-            make_error("worker_exception", "Unknown exception while starting a model-turn inference round.");
-            return true;
-        }
-        if (!http_response) {
-            make_error("empty_response", "Native chat-completion route returned no response.");
-            return true;
-        }
-        if (should_stop()) {
-            http_response->on_complete();
-            make_error(
-                stopping.load() ? "worker_stopping" : "cancelled",
-                stopping.load()
-                    ? "Worker shutdown interrupted native Context validation."
-                    : "Logical model turn was cancelled.");
-            return true;
-        }
-        if (http_response->status < 200 || http_response->status >= 300) {
-            const int status = http_response->status;
-            const std::string body = http_response->data;
-            http_response->on_complete();
-            const json body_json = json::parse_no_throw(body);
-            std::string message = "Native chat-completion route failed.";
-            if (!body_json.is_discarded() && body_json.is_object()
-                    && body_json.contains("error") && body_json["error"].is_object()
-                    && body_json["error"].contains("message") && body_json["error"]["message"].is_string()) {
-                message = body_json["error"]["message"].get<std::string>();
+        uint64_t candidate_revision = 0;
+        for (;;) {
+            if (should_stop()) {
+                make_error(stopping.load() ? "worker_stopping" : "cancelled",
+                    "Logical model turn was cancelled before native Context validation.");
+                return true;
             }
-            if (!body_json.is_discarded() && body_json.is_object()
-                    && body_json.contains("error") && body_json["error"].is_object()
-                    && body_json["error"].contains("context_error")
-                    && valid_context_error(body_json["error"]["context_error"])) {
-                const json context_error = body_json["error"]["context_error"];
+
+            auto context_decision = std::make_shared<json>();
+            server_http_req http_request{
+                {}, {}, "/v1/chat/completions", "", generation.dump(), {},
+                should_stop, active_request_id, {},
+            };
+            if (has_context_source) {
+                auto context_control = std::make_shared<server_http_req::context_stage_control>();
+                context_control->model_turn_request_id = active_request_id;
+                context_control->turn_id = turn_id;
+                context_control->stage_id = stage_id;
+                context_control->stage_sequence = stage_sequence;
+                context_control->candidate_revision = candidate_revision;
+                context_control->decision = context_decision;
+                context_control->validate = [this, &emit_event, context_decision,
+                        active_request_id, turn_id, stage_id, stage_sequence, candidate_revision](
+                        const json & measurements, json & decision, std::string & error) {
+                    if (!begin_context_operation(
+                            active_request_id, turn_id, stage_id, stage_sequence,
+                            candidate_revision, context_gate::validate, error)) {
+                        return false;
+                    }
+                    json event = {
+                        {"type", "context_validate"},
+                        {"stage_id", stage_id},
+                        {"stage_sequence", stage_sequence},
+                        {"candidate_revision", candidate_revision},
+                    };
+                    for (auto it = measurements.begin(); it != measurements.end(); ++it) {
+                        event[it.key()] = it.value();
+                    }
+                    if (!emit_event(std::move(event))) {
+                        error = "Failed to emit the native Context validation event.";
+                        return false;
+                    }
+                    if (!wait_for_context_reply(
+                            active_request_id, turn_id, stage_id, stage_sequence,
+                            candidate_revision, context_gate::validate, decision, error)) {
+                        return false;
+                    }
+                    *context_decision = decision;
+                    return true;
+                };
+                http_request.context_stage = std::move(context_control);
+            }
+
+            try {
+                http_response = routes.post_chat_completions(http_request);
+            } catch (const std::exception & e) {
+                make_error("worker_exception", e.what());
+                return true;
+            } catch (...) {
+                make_error("worker_exception", "Unknown exception while starting a model-turn inference round.");
+                return true;
+            }
+
+            if (should_stop()) {
+                if (http_response) {
+                    http_response->on_complete();
+                }
                 make_error(
-                    context_error.value("code", std::string("context_internal_error")),
-                    context_error.value("message", message));
-            } else if (should_stop()) {
-                make_error("cancelled", "Logical model turn was cancelled.");
-            } else {
-                make_error("inference_error", message + " (HTTP " + std::to_string(status) + ")");
+                    stopping.load() ? "worker_stopping" : "cancelled",
+                    stopping.load()
+                        ? "Worker shutdown interrupted native Context validation."
+                        : "Logical model turn was cancelled.");
+                return true;
             }
-            return true;
-        }
-        if (!http_response->is_stream()) {
-            http_response->on_complete();
-            make_error("unexpected_response", "Native model-turn inference did not return a stream.");
-            return true;
+
+            if (has_context_source && !context_decision->is_null()) {
+                const std::string outcome = context_decision->value("decision", std::string());
+                if (outcome == "revise") {
+                    if (http_response) {
+                        http_response->on_complete();
+                        make_error("context_internal_error",
+                            "A revised Context candidate unexpectedly produced a route response.");
+                        return true;
+                    }
+                    if (!context_decision->contains("messages")
+                            || !context_decision->contains("provenance")
+                            || !valid_context_candidate(
+                                (*context_decision)["messages"],
+                                (*context_decision)["provenance"],
+                                context_source,
+                                source_error)) {
+                        make_error("invalid_context_provenance",
+                            source_error.empty()
+                                ? "Context revision returned an invalid candidate."
+                                : source_error);
+                        return true;
+                    }
+                    if (candidate_revision >= static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+                        make_error("context_internal_error",
+                            "Context candidate revision cannot advance beyond the supported range.");
+                        return true;
+                    }
+                    messages = (*context_decision)["messages"];
+                    context_provenance = (*context_decision)["provenance"];
+                    generation["messages"] = messages;
+                    ++candidate_revision;
+                    continue;
+                }
+                if (outcome == "fail") {
+                    if (http_response) {
+                        http_response->on_complete();
+                    }
+                    const json error = context_decision->value("error", json::object());
+                    if (valid_context_error(error)) {
+                        make_error(
+                            error.value("code", std::string("context_internal_error")),
+                            error.value("message", std::string("Context validation failed.")));
+                    } else {
+                        make_error("context_internal_error",
+                            "Context validation returned an invalid failure payload.");
+                    }
+                    return true;
+                }
+                if (outcome != "accept") {
+                    if (http_response) {
+                        http_response->on_complete();
+                    }
+                    make_error("context_internal_error",
+                        "Context validation returned an unsupported decision.");
+                    return true;
+                }
+            }
+
+            if (!http_response) {
+                make_error("empty_response", "Native chat-completion route returned no response.");
+                return true;
+            }
+            if (http_response->status < 200 || http_response->status >= 300) {
+                const int status = http_response->status;
+                const std::string body = http_response->data;
+                http_response->on_complete();
+                const json body_json = json::parse_no_throw(body);
+                std::string message = "Native chat-completion route failed.";
+                if (!body_json.is_discarded() && body_json.is_object()
+                        && body_json.contains("error") && body_json["error"].is_object()
+                        && body_json["error"].contains("message") && body_json["error"]["message"].is_string()) {
+                    message = body_json["error"]["message"].get<std::string>();
+                }
+                if (!body_json.is_discarded() && body_json.is_object()
+                        && body_json.contains("error") && body_json["error"].is_object()
+                        && body_json["error"].contains("context_error")
+                        && valid_context_error(body_json["error"]["context_error"])) {
+                    const json context_error = body_json["error"]["context_error"];
+                    make_error(
+                        context_error.value("code", std::string("context_internal_error")),
+                        context_error.value("message", message));
+                } else if (should_stop()) {
+                    make_error("cancelled", "Logical model turn was cancelled.");
+                } else {
+                    make_error("inference_error", message + " (HTTP " + std::to_string(status) + ")");
+                }
+                return true;
+            }
+            if (!http_response->is_stream()) {
+                http_response->on_complete();
+                make_error("unexpected_response", "Native model-turn inference did not return a stream.");
+                return true;
+            }
+            break;
         }
 
         server_ipc_sse_accumulator accumulator;
