@@ -812,6 +812,237 @@ void test_model_turn_waits_for_tool_result_then_continues() {
     fixture.shutdown_worker(102);
 }
 
+void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
+    ipc_fixture fixture;
+    json source_snapshot = context_source_test_snapshot();
+    source_snapshot["messages"] = json::array({
+        {
+            {"message_id", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            {"position", 0},
+            {"role", "assistant"},
+            {"selection_kind", "eligible_historical_turn_member"},
+            {"fingerprint", std::string(64, 'e')},
+            {"turn_outcome", "completed"},
+        },
+        source_snapshot["messages"][0],
+    });
+
+    const json instruction = {{"role", "system"}, {"content", "Keep the answer concise."}};
+    const json historical = {{"role", "assistant"}, {"content", "An old exchange."}};
+    const json current_user = {
+        {"role", "user"},
+        {"content", json::array({
+            {{"type", "text"}, {"text", "What is in this picture?"}},
+            {{"type", "image_url"}, {"image_url", {{"url", "data:image/png;base64,AA=="}}}},
+        })},
+    };
+    const json initial_messages = json::array({instruction, historical, current_user});
+    const json initial_provenance = json::array({
+        {
+            {"kind", "request_instruction"},
+            {"instruction_index", 0},
+            {"role", "system"},
+        },
+        {
+            {"kind", "canonical_history"},
+            {"message_id", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            {"position", 0},
+            {"selection_kind", "eligible_historical_turn_member"},
+            {"source_fingerprint", std::string(64, 'e')},
+            {"role", "assistant"},
+        },
+        {
+            {"kind", "canonical_history"},
+            {"message_id", source_snapshot["messages"][1]["message_id"]},
+            {"position", 1},
+            {"selection_kind", "current_user"},
+            {"source_fingerprint", source_snapshot["messages"][1]["fingerprint"]},
+            {"client_message_id", "client-current"},
+            {"role", "user"},
+        },
+    });
+    const json revised_messages = json::array({instruction, current_user});
+    const json revised_provenance = json::array({
+        initial_provenance[0],
+        initial_provenance[2],
+    });
+
+    auto route_calls = std::make_shared<int>(0);
+    auto observed_messages = std::make_shared<std::vector<json>>();
+    fixture.routes.post_chat_completions = [route_calls, observed_messages](const server_http_req & req) {
+        const json body = json::parse(req.body);
+        observed_messages->push_back(body.at("messages"));
+        const int call = (*route_calls)++;
+        require(req.context_stage != nullptr && req.context_stage->decision != nullptr,
+                "managed route did not receive its request-scoped Context decision state");
+        require(req.context_stage->stage_id == "turn-context-revision:stage:1"
+                && req.context_stage->stage_sequence == 1
+                && req.context_stage->candidate_revision == static_cast<uint64_t>(call),
+                "revised route invocation changed stage identity or failed to advance candidate revision");
+
+        json decision;
+        std::string validation_error;
+        require(req.context_stage->validate({
+            {"server_token_count", 23},
+            {"model_position_count", 23},
+            {"slot_context_capacity", 4096},
+            {"output_token_limit", 128},
+            {"modality", "multimodal"},
+            {"mtmd_used", true},
+            {"media_position_count", nullptr},
+        }, decision, validation_error), validation_error);
+        if (decision.value("decision", "") == "revise") {
+            return server_http_res_ptr();
+        }
+        require(decision.value("decision", "") == "accept",
+                "revised candidate route did not receive an accept decision");
+        auto response = std::make_unique<tracked_response>();
+        auto chunks = std::make_shared<std::vector<std::string>>(std::vector<std::string>{
+            R"(data: {"choices":[{"delta":{"content":"Candidate accepted."},"finish_reason":null}]})" "\n\n",
+            R"(data: {"choices":[{"delta":{},"finish_reason":"stop"}]})" "\n\n",
+            "data: [DONE]\n\n",
+        });
+        response->next = [chunks, index = size_t(0)](std::string & chunk) mutable {
+            if (index >= chunks->size()) return false;
+            chunk = (*chunks)[index++];
+            return index < chunks->size();
+        };
+        return response;
+    };
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 500}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", "turn-context-revision"},
+            {"messages", initial_messages},
+            {"tools", json::array()},
+            {"generation", json::object()},
+            {"conversation_id", "conversation-revision"},
+            {"context_source", source_snapshot},
+            {"context_provenance", initial_provenance},
+        }},
+    });
+
+    bool saw_prepare = false;
+    bool saw_revision = false;
+    bool saw_accept = false;
+    json terminal;
+    for (;;) {
+        const json frame = read_frame(fixture.control[0]);
+        const uint64_t id = frame.value("id", uint64_t(0));
+        if (id == 500 && frame.value("event", "") == "turn_event") {
+            const json data = frame.at("data");
+            if (data.value("type", "") == "context_prepare") {
+                require(!saw_prepare, "a candidate revision unexpectedly emitted another context_prepare");
+                require(data.at("stage_id") == "turn-context-revision:stage:1"
+                        && data.at("stage_sequence") == 1
+                        && data.at("candidate_revision") == 0,
+                        "initial Context preparation used incorrect stage correlation");
+                send_frame(fixture.control[0], {
+                    {"version", 1}, {"id", 501}, {"command", "context_prepared"},
+                    {"payload", {
+                        {"model_turn_request_id", 500},
+                        {"turn_id", "turn-context-revision"},
+                        {"stage_id", data["stage_id"]},
+                        {"stage_sequence", 1},
+                        {"candidate_revision", 0},
+                        {"outcome", "ready"},
+                        {"messages", initial_messages},
+                        {"provenance", initial_provenance},
+                    }},
+                });
+                saw_prepare = true;
+            } else if (data.value("type", "") == "context_validate") {
+                require(data.at("stage_id") == "turn-context-revision:stage:1"
+                        && data.at("stage_sequence") == 1,
+                        "Context revision changed the stage identity or sequence");
+                const uint64_t revision = data.at("candidate_revision").get<uint64_t>();
+                if (revision == 0) {
+                    require(!saw_revision, "initial candidate was validated more than once");
+                    send_frame(fixture.control[0], {
+                        {"version", 1}, {"id", 502}, {"command", "context_decision"},
+                        {"payload", {
+                            {"model_turn_request_id", 500},
+                            {"turn_id", "turn-context-revision"},
+                            {"stage_id", data["stage_id"]},
+                            {"stage_sequence", 1},
+                            {"candidate_revision", 0},
+                            {"decision", "revise"},
+                            {"messages", revised_messages},
+                            {"provenance", revised_provenance},
+                        }},
+                    });
+                    saw_revision = true;
+                } else if (revision == 1) {
+                    require(saw_revision && !saw_accept,
+                            "revised candidate validation arrived out of order");
+                    send_frame(fixture.control[0], {
+                        {"version", 1}, {"id", 503}, {"command", "context_decision"},
+                        {"payload", {
+                            {"model_turn_request_id", 500},
+                            {"turn_id", "turn-context-revision"},
+                            {"stage_id", data["stage_id"]},
+                            {"stage_sequence", 1},
+                            {"candidate_revision", 1},
+                            {"decision", "accept"},
+                        }},
+                    });
+                    saw_accept = true;
+                } else {
+                    throw std::runtime_error("Context candidate revision did not advance exactly once");
+                }
+            }
+        } else if ((id == 501 || id == 502 || id == 503) && frame.contains("ok")) {
+            require(frame.value("ok", false)
+                    && frame.at("result").value("accepted", false),
+                    "Context revision reply was not acknowledged");
+            if (id == 502) {
+                send_frame(fixture.control[0], {
+                    {"version", 1}, {"id", 504}, {"command", "context_decision"},
+                    {"payload", {
+                        {"model_turn_request_id", 500},
+                        {"turn_id", "turn-context-revision"},
+                        {"stage_id", "turn-context-revision:stage:1"},
+                        {"stage_sequence", 1},
+                        {"candidate_revision", 0},
+                        {"decision", "accept"},
+                    }},
+                });
+            }
+        } else if (id == 504 && frame.contains("ok")) {
+            require(!frame.value("ok", true)
+                    && frame.at("error").value("code", "") == "duplicate_context_reply",
+                    "a stale reply for the rejected candidate was not rejected");
+        } else if (id == 500 && frame.contains("ok")) {
+            terminal = frame;
+            break;
+        }
+    }
+
+    require(saw_prepare && saw_revision && saw_accept,
+            "Context revision lifecycle did not complete all expected exchanges");
+    require(*route_calls == 2 && observed_messages->size() == 2,
+            "a revised candidate did not re-enter the native chat route exactly once");
+    require((*observed_messages)[0] == initial_messages,
+            "initial route invocation did not receive the original structured candidate");
+    require((*observed_messages)[1] == revised_messages,
+            "revised route invocation did not receive the replacement structured candidate");
+    require((*observed_messages)[1][0] == instruction
+            && (*observed_messages)[1][1] == current_user,
+            "revision did not preserve request instructions and multimodal current-user content");
+    require(terminal.value("ok", false)
+            && terminal.at("result").at("message").at("content") == "Candidate accepted.",
+            "accepted revised candidate did not complete the logical turn");
+
+    std::string released_conversation;
+    json released_source;
+    std::string released_error;
+    require(!fixture.ipc->get_turn_context_source(
+                "turn-context-revision", released_conversation, released_source, released_error),
+            "completed revised logical turn retained its pinned source snapshot");
+    fixture.shutdown_worker(505);
+}
+
 void test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_rounds() {
     ipc_fixture fixture;
     auto round = std::make_shared<int>(0);
@@ -1329,6 +1560,7 @@ int main() {
         test_model_turn_streams_final_text_and_one_terminal_response();
         test_model_turn_rejects_invalid_context_source_payloads();
         test_model_turn_waits_for_tool_result_then_continues();
+        test_context_revision_rebuilds_route_and_rejects_stale_reply();
         test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_rounds();
         test_tool_result_rejects_unknown_and_duplicate_calls();
         test_turn_wait_wakes_on_cancellation();
