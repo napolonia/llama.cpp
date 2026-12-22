@@ -117,7 +117,11 @@ bool valid_context_source_snapshot(
         std::string & error,
         bool historical_summary = false) {
     if (!source.is_object()
-            || source.size() != 6
+            || (source.size() != 6 && source.size() != 7)
+            || (historical_summary && source.size() != 6)
+            || (source.size() == 7
+                && (!source.contains("timeline_generation")
+                    || !valid_nonnegative_integer(source["timeline_generation"])))
             || !source.contains("schema_version") || source["schema_version"] != 1
             || !source.contains("selection_rules_version")
             || source["selection_rules_version"] != "conversation_turn_selection_v1"
