@@ -727,12 +727,15 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                             "Tool continuation Context preparation lost active-turn messages or provenance");
                     require(data.at("provenance")[1].at("kind") == "active_turn_addition"
                             && data.at("provenance")[1].at("origin") == "native_tool_call"
+                            && data.at("provenance")[1].at("turn_id") == "turn-tool"
                             && data.at("provenance")[1].at("tool_call_ids")[0] == "call-1",
-                            "native Tool-call addition was not represented in Context provenance");
+                            "native Tool-call addition was not represented with its logical-turn identity");
                     require(data.at("provenance")[2].at("kind") == "active_turn_addition"
                             && data.at("provenance")[2].at("origin") == "native_tool_result"
+                            && data.at("provenance")[2].at("turn_id") == "turn-tool"
+                            && data.at("provenance")[2].at("status") == "completed"
                             && data.at("provenance")[2].at("tool_call_ids")[0] == "call-1",
-                            "native Tool result was not represented in Context provenance");
+                            "native Tool result was not represented with its call identity and explicit status");
                 } else {
                     throw std::runtime_error("unexpected Context stage sequence");
                 }
