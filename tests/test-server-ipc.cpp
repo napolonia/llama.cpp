@@ -689,6 +689,8 @@ void test_model_turn_waits_for_tool_result_then_continues() {
 
     std::vector<json> events;
     json terminal;
+    json tool_stage_candidate;
+    json tool_stage_provenance;
     bool sent_result = false;
     for (;;) {
         json frame = read_frame(fixture.control[0]);
@@ -715,6 +717,8 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                             && data.at("provenance") == initial_provenance,
                             "initial Context preparation changed the candidate or provenance");
                 } else if (stage_sequence == 2) {
+                    tool_stage_candidate = data["messages"];
+                    tool_stage_provenance = data["provenance"];
                     require(data.at("stage_id") == "turn-tool:stage:2",
                             "Tool continuation did not receive a new Context stage identity");
                     require(data.at("messages").size() == 3
@@ -770,8 +774,10 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                 };
                 if (stage_sequence == 2 && candidate_revision == 0) {
                     decision_payload["decision"] = "revise";
-                    decision_payload["messages"] = data["messages"];
-                    decision_payload["provenance"] = data["provenance"];
+                    // context_validate carries measurements only. The revision
+                    // candidate is the structured snapshot captured at prepare.
+                    decision_payload["messages"] = tool_stage_candidate;
+                    decision_payload["provenance"] = tool_stage_provenance;
                 } else {
                     decision_payload["decision"] = "accept";
                 }
