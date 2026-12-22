@@ -346,6 +346,35 @@ bool valid_context_revision(
         previous_protected, previous_current_users);
     protected_entries(revised_messages, revised_provenance,
         revised_protected, revised_current_users);
+
+    // Every retained message must keep its original relative order and source
+    // identity. Older canonical history may be omitted, but not reintroduced
+    // or reordered by a later revision.
+    json previous_order = json::array();
+    json revised_order = json::array();
+    for (const auto & source : previous_provenance) {
+        json stable_source = source;
+        stable_source.erase("message_index");
+        previous_order.push_back(std::move(stable_source));
+    }
+    for (const auto & source : revised_provenance) {
+        json stable_source = source;
+        stable_source.erase("message_index");
+        revised_order.push_back(std::move(stable_source));
+    }
+    size_t previous_index = 0;
+    for (const auto & revised_source : revised_order) {
+        while (previous_index < previous_order.size()
+                && previous_order[previous_index] != revised_source) {
+            ++previous_index;
+        }
+        if (previous_index == previous_order.size()) {
+            error = "A revised Context candidate must retain the original message order and source identities.";
+            return false;
+        }
+        ++previous_index;
+    }
+
     if (previous_current_users != 1 || revised_current_users != 1
             || previous_protected != revised_protected) {
         error = "A revised Context candidate must preserve request instructions, the current user message, and all active-turn additions unchanged and in order.";
