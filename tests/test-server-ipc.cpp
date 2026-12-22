@@ -609,7 +609,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
             {"role", "user"},
         },
     });
-    fixture.routes.post_chat_completions = [round, &fixture, source_snapshot](const server_http_req & req) {
+    fixture.routes.post_chat_completions = [round, &fixture, source_snapshot](const server_http_req & req) -> server_http_res_ptr {
         const json payload = json::parse(req.body);
         const int current_round = (*round)++;
         if (req.context_stage) {
@@ -883,7 +883,7 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
 
     auto route_calls = std::make_shared<int>(0);
     auto observed_messages = std::make_shared<std::vector<json>>();
-    fixture.routes.post_chat_completions = [route_calls, observed_messages](const server_http_req & req) {
+    fixture.routes.post_chat_completions = [route_calls, observed_messages](const server_http_req & req) -> server_http_res_ptr {
         const json body = json::parse(req.body);
         observed_messages->push_back(body.at("messages"));
         const int call = (*route_calls)++;
