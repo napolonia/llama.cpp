@@ -509,15 +509,20 @@ bool valid_context_revision(
             if (previous_origin == "native_tool_result") {
                 matched_completed_source = true;
             } else if (previous_origin == "native_tool_result_summary") {
+                const bool same_summary =
+                    previous_source.value("summary_request_id", std::string())
+                        == revised_source.value("summary_request_id", std::string())
+                    && previous_messages[previous_index].value("content", json())
+                        == revised_messages[revised_index].value("content", json());
+                const bool refreshed_summary =
+                    previous_source.value("summary_request_id", std::string())
+                        != revised_source.value("summary_request_id", std::string());
                 matched_completed_source =
                     previous_source.value("source_sha256", std::string())
                         == revised_source.value("source_sha256", std::string())
-                    && previous_source.value("summary_request_id", std::string())
-                        == revised_source.value("summary_request_id", std::string())
                     && previous_source.value("tool_name", std::string())
                         == revised_source.value("tool_name", std::string())
-                    && previous_messages[previous_index].value("content", json())
-                        == revised_messages[revised_index].value("content", json());
+                    && (same_summary || refreshed_summary);
             }
             if (matched_completed_source) {
                 break;
@@ -543,12 +548,20 @@ bool valid_context_revision(
                     && revised_source["tool_call_ids"][0] == call_id
                     && revised_source.value("source_sha256", std::string())
                         == previous_source.value("source_sha256", std::string())
-                    && revised_source.value("summary_request_id", std::string())
+                    && revised_source.value("tool_name", std::string())
+                        == previous_source.value("tool_name", std::string())) {
+                const bool same_summary =
+                    revised_source.value("summary_request_id", std::string())
                         == previous_source.value("summary_request_id", std::string())
                     && revised_messages[revised_index].value("content", json())
-                        == previous_messages[previous_index].value("content", json())) {
-                retained = true;
-                break;
+                        == previous_messages[previous_index].value("content", json());
+                const bool refreshed_summary =
+                    revised_source.value("summary_request_id", std::string())
+                        != previous_source.value("summary_request_id", std::string());
+                if (same_summary || refreshed_summary) {
+                    retained = true;
+                    break;
+                }
             }
         }
         if (!retained) {
