@@ -1859,7 +1859,14 @@ void test_historical_summary_can_replace_compacted_prefix() {
         {{"role", "assistant"}, {"content", "Oldest assistant turn."}},
         {{"role", "user"}, {"content", "Recent user turn."}},
         {{"role", "assistant"}, {"content", "Recent assistant turn."}},
-        {{"role", "user"}, {"content", "Current request."}},
+        {{"role", "user"}, {"content", json::array({
+            {{"type", "text"}, {"text", "Current request."}},
+            {{"type", "image_file"},
+             {"attachment_id", std::string(32, '1')},
+             {"mime_type", "image/png"},
+             {"size_bytes", 128},
+             {"sha256", std::string(64, 'a')}},
+        })}},
     });
     json initial_provenance = json::array();
     for (size_t index = 0; index < 5; ++index) {
@@ -1909,6 +1916,11 @@ void test_historical_summary_can_replace_compacted_prefix() {
             const server_http_req & req) -> server_http_res_ptr {
         const json body = json::parse(req.body);
         observed_messages->push_back(body.at("messages"));
+        const auto & current_user = body.at("messages").back();
+        require(current_user.at("content").is_array()
+                && current_user.at("content").size() == 2
+                && current_user.at("content")[1].value("type", "") == "image_file",
+                "historical summary revision dropped the current multimodal request content");
         const int revision = (*route_calls)++;
         require(req.context_stage != nullptr
                 && req.context_stage->candidate_revision == static_cast<uint64_t>(revision),
@@ -1920,9 +1932,9 @@ void test_historical_summary_can_replace_compacted_prefix() {
             {"model_position_count", 50},
             {"slot_context_capacity", 4096},
             {"output_token_limit", 128},
-            {"modality", "text"},
-            {"mtmd_used", false},
-            {"media_position_count", nullptr},
+            {"modality", "multimodal"},
+            {"mtmd_used", true},
+            {"media_position_count", 12},
         }, decision, validation_error), validation_error);
         if (revision < 2) {
             require(decision.value("decision", "") == "revise",
