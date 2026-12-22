@@ -61,6 +61,9 @@ bool valid_context_error(const json & value) {
         "source_changed",
         "unsupported_content",
         "context_internal_error",
+        "context_measurement_invalid",
+        "context_budget_exceeded",
+        "context_policy_unavailable",
         "cancelled",
         "worker_stopping",
     };
