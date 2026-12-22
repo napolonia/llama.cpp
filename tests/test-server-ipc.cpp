@@ -3,6 +3,7 @@
 #include "server-ipc-events.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
