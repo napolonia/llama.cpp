@@ -67,7 +67,36 @@ bool valid_context_error(const json & value) {
         "cancelled",
         "worker_stopping",
     };
-    return allowed_codes.count(value["code"].get<std::string>()) != 0;
+    if (allowed_codes.count(value["code"].get<std::string>()) == 0) {
+        return false;
+    }
+    if (value.contains("details")) {
+        if (!value["details"].is_object()) {
+            return false;
+        }
+        static const std::unordered_set<std::string> nonnegative_fields = {
+            "model_position_count",
+            "slot_context_capacity",
+            "output_token_limit",
+            "safety_margin_tokens",
+            "protected_recent_turns",
+            "compacted_turn_count",
+        };
+        for (auto it = value["details"].begin(); it != value["details"].end(); ++it) {
+            if (nonnegative_fields.count(it.key()) != 0) {
+                if (!valid_nonnegative_integer(it.value())) {
+                    return false;
+                }
+            } else if (it.key() == "usable_input_budget") {
+                if (!it.value().is_number_integer()) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 bool valid_lower_hex(const json & value, size_t expected_size) {
@@ -1025,8 +1054,12 @@ bool server_ipc_context::dispatch_model_turn(
         });
     };
 
-    auto make_error = [&](const std::string & code, const std::string & message) {
+    auto make_error = [&](const std::string & code, const std::string & message,
+            const json & details = json::object()) {
         response = ipc_error(code, message);
+        if (!details.empty()) {
+            response["error"]["details"] = details;
+        }
         response["id"] = request_id;
     };
 
@@ -1310,7 +1343,8 @@ bool server_ipc_context::dispatch_model_turn(
                     if (valid_context_error(error)) {
                         make_error(
                             error.value("code", std::string("context_internal_error")),
-                            error.value("message", std::string("Context validation failed.")));
+                            error.value("message", std::string("Context validation failed.")),
+                            error.value("details", json::object()));
                     } else {
                         make_error("context_internal_error",
                             "Context validation returned an invalid failure payload.");
