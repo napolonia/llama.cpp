@@ -1471,6 +1471,7 @@ json context_source_test_snapshot() {
 
 json context_summary_test_source_snapshot() {
     return {
+        {"timeline_generation", 9},
         {"schema_version", 1},
         {"selection_rules_version", "conversation_turn_selection_v1"},
         {"message_fingerprint_version", 1},
@@ -1518,6 +1519,7 @@ void test_historical_summary_provenance_is_pinned_and_preserved_across_revision(
     ipc_fixture fixture;
     const json source_snapshot = context_summary_test_source_snapshot();
     json summary_source = source_snapshot;
+    summary_source.erase("timeline_generation");
     summary_source["messages"] = json::array({
         source_snapshot["messages"][0],
         source_snapshot["messages"][1],
