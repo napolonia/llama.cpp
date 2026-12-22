@@ -1743,6 +1743,59 @@ void test_context_cancellation_during_prepare_releases_pinned_source() {
     fixture.shutdown_worker(541);
 }
 
+void test_context_worker_shutdown_during_prepare_releases_pinned_source() {
+    ipc_fixture fixture;
+    const json source_snapshot = context_source_test_snapshot();
+    const json messages = json::array({
+        {{"role", "user"}, {"content", "Shut down while Context preparation is pending."}},
+    });
+    const json provenance = json::array({
+        {
+            {"kind", "canonical_history"},
+            {"message_id", source_snapshot["messages"][0]["message_id"]},
+            {"position", 0},
+            {"selection_kind", "current_user"},
+            {"source_fingerprint", source_snapshot["messages"][0]["fingerprint"]},
+            {"client_message_id", "client-current"},
+            {"role", "user"},
+        },
+    });
+    fixture.routes.post_chat_completions = [](const server_http_req &) -> server_http_res_ptr {
+        throw std::runtime_error("native route must not run while Context preparation is pending");
+    };
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 550}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", "turn-context-shutdown-cleanup"},
+            {"messages", messages},
+            {"tools", json::array()},
+            {"generation", json::object()},
+            {"conversation_id", "conversation-context-shutdown"},
+            {"context_source", source_snapshot},
+            {"context_provenance", provenance},
+        }},
+    });
+
+    bool saw_prepare = false;
+    while (!saw_prepare) {
+        const json frame = read_frame(fixture.control[0]);
+        if (frame.value("id", uint64_t(0)) == 550 && frame.value("event", "") == "turn_event") {
+            saw_prepare = frame.at("data").value("type", "") == "context_prepare";
+        }
+    }
+
+    fixture.ipc->stop();
+    fixture.ipc->join();
+
+    std::string released_conversation;
+    json released_source;
+    std::string released_error;
+    require(!fixture.ipc->get_turn_context_source(
+                "turn-context-shutdown-cleanup", released_conversation, released_source, released_error),
+            "Worker shutdown retained the pinned Context source snapshot");
+}
+
 void test_context_wait_wakes_on_cancellation_and_peer_disconnect() {
     {
         ipc_fixture fixture;
@@ -1914,6 +1967,7 @@ int main() {
         test_shutdown_wakes_turn_wait();
         test_context_reply_rejects_mismatches_and_duplicates();
         test_context_cancellation_during_prepare_releases_pinned_source();
+        test_context_worker_shutdown_during_prepare_releases_pinned_source();
         test_context_wait_wakes_on_cancellation_and_peer_disconnect();
         test_sse_accumulator_reassembles_fragmented_tool_calls();
         test_sse_accumulator_emits_reasoning_and_text_in_order();
