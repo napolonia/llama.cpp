@@ -1057,6 +1057,118 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
     fixture.shutdown_worker(505);
 }
 
+void test_context_fail_decision_terminates_and_releases_pinned_source() {
+    ipc_fixture fixture;
+    const json source_snapshot = context_source_test_snapshot();
+    const json messages = json::array({{{"role", "user"}, {"content", "Do not submit this candidate."}}});
+    const json provenance = json::array({
+        {
+            {"kind", "canonical_history"},
+            {"message_id", source_snapshot["messages"][0]["message_id"]},
+            {"position", 0},
+            {"selection_kind", "current_user"},
+            {"source_fingerprint", source_snapshot["messages"][0]["fingerprint"]},
+            {"client_message_id", "client-current"},
+            {"role", "user"},
+        },
+    });
+    auto route_calls = std::make_shared<int>(0);
+    fixture.routes.post_chat_completions = [route_calls](const server_http_req & req) {
+        ++(*route_calls);
+        json decision;
+        std::string validation_error;
+        require(req.context_stage->validate({
+            {"server_token_count", 12},
+            {"model_position_count", 12},
+            {"slot_context_capacity", 4096},
+            {"output_token_limit", 64},
+            {"modality", "text"},
+            {"mtmd_used", false},
+            {"media_position_count", nullptr},
+        }, decision, validation_error), validation_error);
+        require(decision.value("decision", "") == "fail",
+                "native route did not receive the terminal Context failure decision");
+        return server_http_res_ptr();
+    };
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 520}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", "turn-context-fail"},
+            {"messages", messages},
+            {"tools", json::array()},
+            {"generation", json::object()},
+            {"conversation_id", "conversation-fail"},
+            {"context_source", source_snapshot},
+            {"context_provenance", provenance},
+        }},
+    });
+
+    bool saw_prepare = false;
+    bool saw_validate = false;
+    json terminal;
+    for (;;) {
+        const json frame = read_frame(fixture.control[0]);
+        const uint64_t id = frame.value("id", uint64_t(0));
+        if (id == 520 && frame.value("event", "") == "turn_event") {
+            const json data = frame.at("data");
+            if (data.value("type", "") == "context_prepare") {
+                saw_prepare = true;
+                send_frame(fixture.control[0], {
+                    {"version", 1}, {"id", 521}, {"command", "context_prepared"},
+                    {"payload", {
+                        {"model_turn_request_id", 520},
+                        {"turn_id", "turn-context-fail"},
+                        {"stage_id", data["stage_id"]},
+                        {"stage_sequence", data["stage_sequence"]},
+                        {"candidate_revision", 0},
+                        {"outcome", "ready"},
+                        {"messages", data["messages"]},
+                        {"provenance", data["provenance"]},
+                    }},
+                });
+            } else if (data.value("type", "") == "context_validate") {
+                saw_validate = true;
+                send_frame(fixture.control[0], {
+                    {"version", 1}, {"id", 522}, {"command", "context_decision"},
+                    {"payload", {
+                        {"model_turn_request_id", 520},
+                        {"turn_id", "turn-context-fail"},
+                        {"stage_id", data["stage_id"]},
+                        {"stage_sequence", data["stage_sequence"]},
+                        {"candidate_revision", data["candidate_revision"]},
+                        {"decision", "fail"},
+                        {"error", {
+                            {"code", "context_too_large"},
+                            {"message", "The candidate exceeds the configured usable context budget."},
+                        }},
+                    }},
+                });
+            }
+        } else if ((id == 521 || id == 522) && frame.contains("ok")) {
+            require(frame.value("ok", false)
+                    && frame.at("result").value("accepted", false),
+                    "terminal Context failure reply was not acknowledged");
+        } else if (id == 520 && frame.contains("ok")) {
+            terminal = frame;
+            break;
+        }
+    }
+
+    require(saw_prepare && saw_validate && *route_calls == 1,
+            "terminal Context failure did not stop after the single gated route invocation");
+    require(!terminal.value("ok", true)
+            && terminal.at("error").value("code", "") == "context_too_large",
+            "native dispatcher did not preserve the typed Context failure");
+    std::string released_conversation;
+    json released_source;
+    std::string released_error;
+    require(!fixture.ipc->get_turn_context_source(
+                "turn-context-fail", released_conversation, released_source, released_error),
+            "failed logical turn retained its pinned source snapshot");
+    fixture.shutdown_worker(523);
+}
+
 void test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_rounds() {
     ipc_fixture fixture;
     auto round = std::make_shared<int>(0);
@@ -1575,6 +1687,7 @@ int main() {
         test_model_turn_rejects_invalid_context_source_payloads();
         test_model_turn_waits_for_tool_result_then_continues();
         test_context_revision_rebuilds_route_and_rejects_stale_reply();
+        test_context_fail_decision_terminates_and_releases_pinned_source();
         test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_rounds();
         test_tool_result_rejects_unknown_and_duplicate_calls();
         test_turn_wait_wakes_on_cancellation();
