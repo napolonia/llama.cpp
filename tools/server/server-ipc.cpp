@@ -490,6 +490,43 @@ bool valid_context_revision(
         return false;
     }
 
+    for (size_t revised_index = 0; revised_index < revised_provenance.size(); ++revised_index) {
+        const auto & revised_source = revised_provenance[revised_index];
+        if (revised_source.value("origin", std::string()) != "native_tool_result_summary") {
+            continue;
+        }
+        const std::string call_id = revised_messages[revised_index].value("tool_call_id", std::string());
+        bool matched_completed_source = false;
+        for (size_t previous_index = 0; previous_index < previous_provenance.size(); ++previous_index) {
+            const auto & previous_source = previous_provenance[previous_index];
+            if (previous_messages[previous_index].value("tool_call_id", std::string()) != call_id
+                    || previous_source.value("kind", std::string()) != "active_turn_addition"
+                    || previous_source.value("turn_id", std::string()) != active_turn_id
+                    || previous_source.value("status", std::string()) != "completed") {
+                continue;
+            }
+            const std::string previous_origin = previous_source.value("origin", std::string());
+            if (previous_origin == "native_tool_result") {
+                matched_completed_source = true;
+            } else if (previous_origin == "native_tool_result_summary") {
+                matched_completed_source =
+                    previous_source.value("source_sha256", std::string())
+                        == revised_source.value("source_sha256", std::string())
+                    && previous_source.value("summary_request_id", std::string())
+                        == revised_source.value("summary_request_id", std::string())
+                    && previous_source.value("tool_name", std::string())
+                        == revised_source.value("tool_name", std::string());
+            }
+            if (matched_completed_source) {
+                break;
+            }
+        }
+        if (!matched_completed_source) {
+            error = "A derived active Tool-result summary must replace or preserve the same completed Tool-result source.";
+            return false;
+        }
+    }
+
     auto protected_entries = [](const json & messages, const json & provenance,
             json & entries, size_t & current_user_count) {
         entries = json::array();
