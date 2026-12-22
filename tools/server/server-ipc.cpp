@@ -415,6 +415,12 @@ bool valid_context_candidate(
                 }
             }
             const std::string origin = source["origin"].get<std::string>();
+            if (!source.contains("turn_id")
+                    || !valid_nonempty_string(source["turn_id"])
+                    || source["turn_id"] != active_turn_id) {
+                error = "Active-turn provenance does not match the current logical turn.";
+                return false;
+            }
             if (origin == "native_tool_call") {
                 if (role != "assistant" || source["tool_call_ids"].empty()) {
                     error = "Native Tool-call provenance must identify an assistant Tool-call message.";
@@ -422,9 +428,6 @@ bool valid_context_candidate(
                 }
             } else if (origin == "native_tool_result") {
                 if (role != "tool" || source["tool_call_ids"].size() != 1
-                        || !source.contains("turn_id")
-                        || !valid_nonempty_string(source["turn_id"])
-                        || source["turn_id"] != active_turn_id
                         || !source.contains("status")
                         || !source["status"].is_string()
                         || (source["status"] != "completed"
@@ -1453,6 +1456,7 @@ bool server_ipc_context::dispatch_model_turn(
                                 (*context_decision)["provenance"],
                                 context_source,
                                 summary_source_manifest,
+                                turn_id,
                                 source_error)) {
                         make_error("invalid_context_provenance",
                             source_error.empty()
