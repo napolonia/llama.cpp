@@ -5864,27 +5864,10 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             }
 
             const std::string outcome = decision.value("decision", std::string());
-            if (outcome == "fail") {
-                const json error = decision.value("error", json::object());
-                res->error({
-                    {"code", 409},
-                    {"message", error.value("message", std::string("Context validation rejected the candidate."))},
-                    {"context_error", error},
-                });
-                return res;
-            }
-            if (outcome == "revise") {
-                const std::string message =
-                    "Context requested a candidate revision; full-route revision handling is implemented in the next stage-gate group.";
-                res->error({
-                    {"code", 409},
-                    {"message", message},
-                    {"context_error", {
-                        {"code", "unsupported_content"},
-                        {"message", message},
-                    }},
-                });
-                return res;
+            if (outcome == "revise" || outcome == "fail") {
+                // The route has not submitted tasks. The managed dispatcher consumes
+                // the correlated decision and either rebuilds this stage or fails it.
+                return nullptr;
             }
             if (outcome != "accept") {
                 const std::string message = "Context validation returned an unsupported decision.";
