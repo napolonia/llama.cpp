@@ -300,6 +300,60 @@ bool valid_context_candidate(
     }
     return true;
 }
+
+bool valid_context_revision(
+        const json & previous_messages,
+        const json & previous_provenance,
+        const json & revised_messages,
+        const json & revised_provenance,
+        const json & source_manifest,
+        std::string & error) {
+    if (!valid_context_candidate(revised_messages, revised_provenance, source_manifest, error)) {
+        return false;
+    }
+
+    auto protected_entries = [](const json & messages, const json & provenance,
+            json & entries, size_t & current_user_count) {
+        entries = json::array();
+        current_user_count = 0;
+        for (size_t index = 0; index < messages.size(); ++index) {
+            const auto & source = provenance[index];
+            const std::string kind = source.value("kind", std::string());
+            const bool current_user = kind == "canonical_history"
+                && source.value("selection_kind", std::string()) == "current_user";
+            if (kind != "request_instruction" && kind != "active_turn_addition" && !current_user) {
+                continue;
+            }
+            if (current_user) {
+                ++current_user_count;
+            }
+            json stable_provenance = source;
+            // Active-turn message indices legitimately shift when older canonical
+            // history is removed. Their identities and message content do not.
+            stable_provenance.erase("message_index");
+            entries.push_back({
+                {"message", messages[index]},
+                {"provenance", std::move(stable_provenance)},
+            });
+        }
+    };
+
+    json previous_protected;
+    json revised_protected;
+    size_t previous_current_users = 0;
+    size_t revised_current_users = 0;
+    protected_entries(previous_messages, previous_provenance,
+        previous_protected, previous_current_users);
+    protected_entries(revised_messages, revised_provenance,
+        revised_protected, revised_current_users);
+    if (previous_current_users != 1 || revised_current_users != 1
+            || previous_protected != revised_protected) {
+        error = "A revised Context candidate must preserve request instructions, the current user message, and all active-turn additions unchanged and in order.";
+        return false;
+    }
+    return true;
+}
+
 }
 
 server_ipc_context::server_ipc_context(int fd_, int cancel_fd_, server_routes & routes_, server_context & ctx_server_)
@@ -1188,7 +1242,9 @@ bool server_ipc_context::dispatch_model_turn(
                     }
                     if (!context_decision->contains("messages")
                             || !context_decision->contains("provenance")
-                            || !valid_context_candidate(
+                            || !valid_context_revision(
+                                messages,
+                                context_provenance,
                                 (*context_decision)["messages"],
                                 (*context_decision)["provenance"],
                                 context_source,
