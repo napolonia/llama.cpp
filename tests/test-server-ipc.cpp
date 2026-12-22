@@ -625,7 +625,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                 {"mtmd_used", true},
                 {"media_position_count", nullptr},
             }, decision, validation_error), validation_error);
-            if (current_round == 1) {
+            if (current_round == 1 || current_round == 2) {
                 require(decision.value("decision", "") == "revise",
                         "Tool continuation did not receive the requested candidate revision");
                 return server_http_res_ptr();
