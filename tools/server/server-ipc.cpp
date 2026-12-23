@@ -180,11 +180,32 @@ bool valid_canonical_history_source_manifest(
         const std::string mime = dependency["mime_type"].get<std::string>();
         const bool image = kind == "image_attachment";
         const bool library = kind == "library_document";
-        if ((!image && !library)
-                || (image && (mime != "image/jpeg" && mime != "image/png" && mime != "image/webp"))
-                || (library && (mime != "text/plain" && mime != "text/markdown" && mime != "application/pdf"))) {
-            error = "Canonical history summary source contains an unsupported dependency.";
+        const bool allowed_mime = image
+            ? (mime == "image/jpeg" || mime == "image/png" || mime == "image/webp")
+            : (mime == "text/plain" || mime == "text/markdown" || mime == "application/pdf");
+        const size_t expected_fields = image ? 5 : (mime == "application/pdf" ? 8 : 7);
+        if ((!image && !library) || !allowed_mime || dependency.size() != expected_fields) {
+            error = "Canonical history summary source contains an unsupported dependency shape or MIME type.";
             return false;
+        }
+        if (library) {
+            if (!dependency.contains("materialized_text_sha256")
+                    || !valid_lower_hex(dependency["materialized_text_sha256"], 64)
+                    || !dependency.contains("materialized_text_size_bytes")
+                    || !valid_nonnegative_integer(dependency["materialized_text_size_bytes"])) {
+                error = "Canonical history summary source library dependency is missing its materialized-text revision.";
+                return false;
+            }
+            if (mime == "application/pdf") {
+                if (!dependency.contains("extraction_method")
+                        || !valid_nonempty_string(dependency["extraction_method"])) {
+                    error = "Canonical history summary source PDF dependency is missing its extraction method.";
+                    return false;
+                }
+            } else if (dependency.contains("extraction_method")) {
+                error = "Only PDF canonical history dependencies may declare an extraction method.";
+                return false;
+            }
         }
         const std::string key = kind + "\x1f" + dependency["source_id"].get<std::string>();
         if (!dependency_ids.insert(key).second) {
