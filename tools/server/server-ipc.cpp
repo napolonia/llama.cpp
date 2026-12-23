@@ -366,6 +366,42 @@ bool valid_context_summary_source_manifest(
         const json & summary_source,
         const json & source_manifest,
         std::string & error) {
+    if (source_manifest.is_object()
+            && source_manifest.value("source_kind", std::string())
+                == "canonical_history_snapshot_v1") {
+        const std::string conversation_id = source_manifest.value("conversation_id", std::string());
+        if (!valid_canonical_history_source_manifest(summary_source, conversation_id, error)) {
+            return false;
+        }
+        if (summary_source.value("timeline_generation", int64_t(-1))
+                != source_manifest.value("timeline_generation", int64_t(-2))) {
+            error = "Historical summary source belongs to a different canonical timeline revision.";
+            return false;
+        }
+        const auto & canonical_messages = source_manifest["messages"];
+        const auto & summary_messages = summary_source["messages"];
+        if (summary_messages.empty() || summary_messages.size() > canonical_messages.size()) {
+            error = "Historical summary source must be a non-empty prefix of canonical history.";
+            return false;
+        }
+        for (size_t index = 0; index < summary_messages.size(); ++index) {
+            if (summary_messages[index] != canonical_messages[index]) {
+                error = "Historical summary source does not match the pinned canonical history prefix.";
+                return false;
+            }
+        }
+        for (const auto & dependency : summary_source["dependencies"]) {
+            const auto & canonical_dependencies = source_manifest["dependencies"];
+            const auto found = std::find(
+                canonical_dependencies.begin(), canonical_dependencies.end(), dependency);
+            if (found == canonical_dependencies.end()) {
+                error = "Historical summary source contains a dependency outside canonical history.";
+                return false;
+            }
+        }
+        return true;
+    }
+
     if (!valid_context_source_snapshot(summary_source, error, true)) {
         return false;
     }
@@ -1464,7 +1500,11 @@ bool server_ipc_context::dispatch_model_turn(
     const json summary_source_manifest = payload.value("context_summary_source", json());
     if (!summary_source_manifest.is_null()
             && (!has_context_source
-                || !valid_context_summary_source_manifest(summary_source_manifest, context_source, source_error))) {
+                || !valid_context_summary_source_manifest(
+                    summary_source_manifest,
+                    has_canonical_history_source
+                        ? payload["canonical_history_source_manifest"] : context_source,
+                    source_error))) {
         response = ipc_error("invalid_context_source", source_error.empty()
             ? "A historical summary source requires a persistent canonical source manifest."
             : source_error);
