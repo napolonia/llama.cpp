@@ -2073,6 +2073,128 @@ void test_historical_summary_can_replace_compacted_prefix() {
     fixture.shutdown_worker(705);
 }
 
+json canonical_history_summary_test_source_snapshot() {
+    return {
+        {"schema_version", 1},
+        {"source_kind", "canonical_history_snapshot_v1"},
+        {"message_fingerprint_version", 1},
+        {"dependency_revision_version", 1},
+        {"conversation_id", "conversation-canonical-summary"},
+        {"timeline_generation", 0},
+        {"messages", json::array({
+            {
+                {"message_id", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                {"position", 0}, {"role", "system"},
+                {"fingerprint", std::string(64, 'a')},
+            },
+            {
+                {"message_id", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+                {"position", 7}, {"role", "user"},
+                {"client_message_id", "client-unpaired"},
+                {"fingerprint", std::string(64, 'b')},
+            },
+            {
+                {"message_id", "cccccccccccccccccccccccccccccccc"},
+                {"position", 12}, {"role", "assistant"},
+                {"turn_outcome", "failed"},
+                {"fingerprint", std::string(64, 'c')},
+            },
+            {
+                {"message_id", "dddddddddddddddddddddddddddddddd"},
+                {"position", 20}, {"role", "developer"},
+                {"fingerprint", std::string(64, 'd')},
+            },
+        })},
+        {"dependencies", json::array()},
+    };
+}
+
+void test_canonical_history_summary_source_accepts_unpaired_failed_and_gapped_rows() {
+    ipc_fixture fixture;
+    const json canonical_source = canonical_history_summary_test_source_snapshot();
+    json summary_source = canonical_source;
+    summary_source["messages"] = json::array({
+        canonical_source["messages"][0],
+        canonical_source["messages"][1],
+        canonical_source["messages"][2],
+        canonical_source["messages"][3],
+    });
+    const json context_source = context_source_test_snapshot();
+    const json messages = json::array({
+        {{"role", "user"}, {"content", "Current request."}},
+    });
+    const json provenance = json::array({
+        {
+            {"kind", "canonical_history"},
+            {"message_id", context_source["messages"][0]["message_id"]},
+            {"position", 0},
+            {"selection_kind", "current_user"},
+            {"source_fingerprint", context_source["messages"][0]["fingerprint"]},
+            {"client_message_id", "client-current"},
+            {"role", "user"},
+        },
+    });
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 801}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", "turn-canonical-summary-source"},
+            {"messages", messages},
+            {"tools", json::array()},
+            {"generation", json::object()},
+            {"conversation_id", "conversation-canonical-summary"},
+            {"context_source", context_source},
+            {"context_summary_source", summary_source},
+            {"canonical_history_source_manifest", canonical_source},
+            {"context_provenance", provenance},
+        }},
+    });
+
+    bool saw_prepare = false;
+    json terminal;
+    for (;;) {
+        const json frame = read_frame(fixture.control[0]);
+        if (frame.value("id", uint64_t(0)) == 801
+                && frame.value("event", "") == "turn_event") {
+            const json data = frame.at("data");
+            if (data.value("type", "") == "context_prepare") {
+                require(data.at("canonical_history_source_manifest") == canonical_source,
+                        "native Context preparation did not preserve the independent canonical history manifest");
+                require(data.at("summary_source_manifest") == summary_source,
+                        "native Context preparation did not preserve the unrestricted historical summary range");
+                send_frame(fixture.control[0], {
+                    {"version", 1}, {"id", 802}, {"command", "context_prepared"},
+                    {"payload", {
+                        {"model_turn_request_id", 801},
+                        {"turn_id", "turn-canonical-summary-source"},
+                        {"stage_id", data["stage_id"]},
+                        {"stage_sequence", 1},
+                        {"candidate_revision", 0},
+                        {"outcome", "fail"},
+                        {"error", {
+                            {"code", "source_snapshot_invalid"},
+                            {"message", "End the source-validation test turn."},
+                        }},
+                    }},
+                });
+                saw_prepare = true;
+            }
+        } else if (frame.value("id", uint64_t(0)) == 802 && frame.contains("ok")) {
+            require(frame.value("ok", false),
+                    "native Worker did not acknowledge the canonical Context preparation reply");
+        } else if (frame.value("id", uint64_t(801)) == 801 && frame.contains("ok")) {
+            terminal = frame;
+            break;
+        }
+    }
+
+    require(saw_prepare, "native IPC rejected a valid unrestricted canonical summary source");
+    require(!terminal.value("ok", true)
+            && terminal.at("error").at("code") == "source_snapshot_invalid",
+            "canonical summary source validation test did not terminate through its requested Context failure");
+    fixture.shutdown_worker(803);
+}
+
 void test_model_turn_rejects_invalid_context_source_payloads() {
     ipc_fixture fixture;
     const json valid_source = context_source_test_snapshot();
@@ -2615,6 +2737,7 @@ int main() {
         test_model_turn_streams_final_text_and_one_terminal_response();
         test_historical_summary_provenance_is_pinned_and_preserved_across_revision();
     test_historical_summary_can_replace_compacted_prefix();
+        test_canonical_history_summary_source_accepts_unpaired_failed_and_gapped_rows();
         test_model_turn_rejects_invalid_context_source_payloads();
         test_model_turn_waits_for_tool_result_then_continues();
         test_context_revision_rebuilds_route_and_rejects_stale_reply();
