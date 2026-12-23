@@ -112,6 +112,89 @@ bool valid_lower_hex(const json & value, size_t expected_size) {
     });
 }
 
+bool valid_canonical_history_source_manifest(
+        const json & source,
+        const std::string & conversation_id,
+        std::string & error) {
+    if (!source.is_object() || source.size() != 8
+            || source.value("schema_version", int64_t(-1)) != 1
+            || source.value("source_kind", std::string()) != "canonical_history_snapshot_v1"
+            || source.value("message_fingerprint_version", int64_t(-1)) != 1
+            || source.value("dependency_revision_version", int64_t(-1)) != 1
+            || source.value("conversation_id", std::string()) != conversation_id
+            || !source.contains("timeline_generation")
+            || !valid_nonnegative_integer(source["timeline_generation"])
+            || !source.contains("messages") || !source["messages"].is_array()
+            || !source.contains("dependencies") || !source["dependencies"].is_array()) {
+        error = "Canonical history summary source has an unsupported version or invalid top-level shape.";
+        return false;
+    }
+
+    std::unordered_set<std::string> message_ids;
+    int64_t previous_position = -1;
+    for (const auto & message : source["messages"]) {
+        if (!message.is_object()
+                || !message.contains("message_id") || !valid_nonempty_string(message["message_id"])
+                || !message.contains("position") || !valid_nonnegative_integer(message["position"])
+                || !message.contains("role") || !valid_nonempty_string(message["role"])
+                || !message.contains("fingerprint") || !valid_lower_hex(message["fingerprint"], 64)) {
+            error = "Canonical history summary source contains a malformed message entry.";
+            return false;
+        }
+        const std::string message_id = message["message_id"].get<std::string>();
+        const std::string role = message["role"].get<std::string>();
+        const int64_t position = message["position"].get<int64_t>();
+        const size_t expected_fields = 4
+            + (message.contains("client_message_id") ? 1 : 0)
+            + (message.contains("turn_outcome") ? 1 : 0);
+        if (message.size() != expected_fields
+                || !message_ids.insert(message_id).second
+                || position <= previous_position
+                || (role != "system" && role != "developer" && role != "user" && role != "assistant")
+                || (message.contains("client_message_id")
+                    && !message["client_message_id"].is_string())
+                || (role == "assistant"
+                    && (!message.contains("turn_outcome")
+                        || (!message["turn_outcome"].is_null()
+                            && !valid_nonempty_string(message["turn_outcome"]))))
+                || (role != "assistant" && message.contains("turn_outcome"))) {
+            error = "Canonical history summary source contains duplicate, unordered, or inconsistent message metadata.";
+            return false;
+        }
+        previous_position = position;
+    }
+
+    std::unordered_set<std::string> dependency_ids;
+    for (const auto & dependency : source["dependencies"]) {
+        if (!dependency.is_object()
+                || !dependency.contains("kind") || !valid_nonempty_string(dependency["kind"])
+                || !dependency.contains("source_id") || !valid_lower_hex(dependency["source_id"], 32)
+                || !dependency.contains("sha256") || !valid_lower_hex(dependency["sha256"], 64)
+                || !dependency.contains("size_bytes") || !valid_nonnegative_integer(dependency["size_bytes"])
+                || dependency["size_bytes"].get<int64_t>() < 1
+                || !dependency.contains("mime_type") || !valid_nonempty_string(dependency["mime_type"])) {
+            error = "Canonical history summary source contains malformed dependency metadata.";
+            return false;
+        }
+        const std::string kind = dependency["kind"].get<std::string>();
+        const std::string mime = dependency["mime_type"].get<std::string>();
+        const bool image = kind == "image_attachment";
+        const bool library = kind == "library_document";
+        if ((!image && !library)
+                || (image && (mime != "image/jpeg" && mime != "image/png" && mime != "image/webp"))
+                || (library && (mime != "text/plain" && mime != "text/markdown" && mime != "application/pdf"))) {
+            error = "Canonical history summary source contains an unsupported dependency.";
+            return false;
+        }
+        const std::string key = kind + "\x1f" + dependency["source_id"].get<std::string>();
+        if (!dependency_ids.insert(key).second) {
+            error = "Canonical history summary source contains duplicate dependency identities.";
+            return false;
+        }
+    }
+    return true;
+}
+
 bool valid_context_source_snapshot(
         const json & source,
         std::string & error,
@@ -1321,6 +1404,18 @@ bool server_ipc_context::dispatch_model_turn(
         return true;
     }
     std::string source_error;
+    const bool has_canonical_history_source = payload.contains("canonical_history_source_manifest");
+    if (has_canonical_history_source
+            && (!has_context_source
+                || !valid_canonical_history_source_manifest(
+                    payload["canonical_history_source_manifest"],
+                    payload["conversation_id"].get<std::string>(), source_error))) {
+        response = ipc_error("invalid_context_source", source_error.empty()
+            ? "Canonical history summary source requires a persistent conversation context."
+            : source_error);
+        response["id"] = request_id;
+        return true;
+    }
     if (has_context_source && !valid_context_source_snapshot(payload["context_source"], source_error)) {
         response = ipc_error("invalid_context_source", source_error);
         response["id"] = request_id;
@@ -1505,6 +1600,8 @@ bool server_ipc_context::dispatch_model_turn(
                     {"conversation_id", conversation_id},
                     {"source_manifest", context_source},
                     {"summary_source_manifest", summary_source_manifest},
+                    {"canonical_history_source_manifest",
+                        payload.value("canonical_history_source_manifest", json())},
                     {"messages", messages},
                     {"provenance", context_provenance},
                     {"instructions", {{"messages", std::move(instructions)}}},
