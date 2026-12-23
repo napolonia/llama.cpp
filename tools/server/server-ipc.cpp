@@ -436,6 +436,7 @@ bool valid_context_candidate(
         const json & provenance,
         const json & source_manifest,
         const json & summary_source_manifest,
+        const json & canonical_history_source_manifest,
         const std::string & active_turn_id,
         std::string & error) {
     if (!messages.is_array() || !provenance.is_array()
@@ -514,7 +515,11 @@ bool valid_context_candidate(
         } else if (kind == "historical_summary") {
             ++historical_summary_count;
             if (role != "user" || !message.contains("content") || !message["content"].is_string()
-                    || !valid_context_summary_source_manifest(summary_source_manifest, source_manifest, error)
+                    || !valid_context_summary_source_manifest(
+                        summary_source_manifest,
+                        canonical_history_source_manifest.is_null()
+                            ? source_manifest : canonical_history_source_manifest,
+                        error)
                     || !source.contains("purpose") || source["purpose"] != "historical_chat"
                     || !source.contains("summary_request_id")
                     || !valid_lower_hex(source["summary_request_id"], 32)
@@ -1481,6 +1486,7 @@ bool server_ipc_context::dispatch_model_turn(
     if (has_context_source
             && !valid_context_candidate(payload["messages"], payload["context_provenance"],
                 payload["context_source"], payload.value("context_summary_source", json()),
+                payload.value("canonical_history_source_manifest", json()),
                 payload["turn_id"].get<std::string>(), source_error)) {
         response = ipc_error("invalid_context_provenance", source_error);
         response["id"] = request_id;
