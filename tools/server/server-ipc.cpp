@@ -1198,6 +1198,11 @@ bool server_ipc_context::begin_context_operation(
     stages.emplace(operation_key, pending_context_operation{
         request_id, turn_id, stage_id, stage_sequence, candidate_revision, gate, std::nullopt, false
     });
+    SRV_DBG("CONTEXT_TRACE phase=operation_begin request=%llu turn=%s gate=%s stage=%s sequence=%llu revision=%llu pending=%zu\n",
+            static_cast<unsigned long long>(request_id), turn_id.c_str(),
+            gate == context_gate::prepare ? "prepare" : "validate", stage_id.c_str(),
+            static_cast<unsigned long long>(stage_sequence),
+            static_cast<unsigned long long>(candidate_revision), stages.size());
     return true;
 }
 
@@ -1231,6 +1236,11 @@ bool server_ipc_context::wait_for_context_reply(
         return false;
     }
 
+    SRV_DBG("CONTEXT_TRACE phase=reply_wait_begin request=%llu turn=%s gate=%s stage=%s sequence=%llu revision=%llu\n",
+            static_cast<unsigned long long>(request_id), turn_id.c_str(),
+            gate == context_gate::prepare ? "prepare" : "validate", stage_id.c_str(),
+            static_cast<unsigned long long>(stage_sequence),
+            static_cast<unsigned long long>(candidate_revision));
     context_condition.wait(context_lock, [this, request_id, &operation_key]() {
         if (stopping.load() || peer_closed()) {
             return true;
@@ -1261,6 +1271,11 @@ bool server_ipc_context::wait_for_context_reply(
         }
     }
     if (!error.empty()) {
+        SRV_DBG("CONTEXT_TRACE phase=reply_wait_end request=%llu turn=%s gate=%s stage=%s sequence=%llu revision=%llu result=error error=%s\n",
+                static_cast<unsigned long long>(request_id), turn_id.c_str(),
+                gate == context_gate::prepare ? "prepare" : "validate", stage_id.c_str(),
+                static_cast<unsigned long long>(stage_sequence),
+                static_cast<unsigned long long>(candidate_revision), error.c_str());
         const auto active_request = pending_context_operations.find(request_id);
         if (active_request != pending_context_operations.end()) {
             active_request->second.erase(operation_key);
@@ -1285,6 +1300,14 @@ bool server_ipc_context::wait_for_context_reply(
     }
     reply = *active_stage->second.reply;
     active_stage->second.consumed = true;
+    const std::string reply_outcome = gate == context_gate::prepare
+        ? reply.value("outcome", std::string("missing"))
+        : reply.value("decision", std::string("missing"));
+    SRV_DBG("CONTEXT_TRACE phase=reply_wait_end request=%llu turn=%s gate=%s stage=%s sequence=%llu revision=%llu result=received outcome=%s\n",
+            static_cast<unsigned long long>(request_id), turn_id.c_str(),
+            gate == context_gate::prepare ? "prepare" : "validate", stage_id.c_str(),
+            static_cast<unsigned long long>(stage_sequence),
+            static_cast<unsigned long long>(candidate_revision), reply_outcome.c_str());
     return true;
 }
 
@@ -1706,6 +1729,13 @@ bool server_ipc_context::dispatch_model_turn(
         ++stage_sequence;
         uint64_t candidate_revision = 0;
         const std::string stage_id = turn_id + ":stage:" + std::to_string(stage_sequence);
+        SRV_DBG("CONTEXT_TRACE phase=stage_begin request=%llu turn=%s stage=%s sequence=%llu messages=%zu summary_coverage=%zu\n",
+                static_cast<unsigned long long>(active_request_id), turn_id.c_str(),
+                stage_id.c_str(), static_cast<unsigned long long>(stage_sequence),
+                messages.size(), summary_source_manifest.is_object()
+                    && summary_source_manifest.contains("messages")
+                    && summary_source_manifest["messages"].is_array()
+                    ? summary_source_manifest["messages"].size() : 0);
         if (has_context_source) {
             if (!valid_context_candidate(messages, context_provenance, context_source,
                     summary_source_manifest, payload.value("canonical_history_source_manifest", json()),
@@ -1794,6 +1824,14 @@ bool server_ipc_context::dispatch_model_turn(
             messages = prepared["messages"];
             context_provenance = prepared["provenance"];
             generation["messages"] = messages;
+            SRV_DBG("CONTEXT_TRACE phase=prepare_applied request=%llu turn=%s stage=%s sequence=%llu revision=%llu messages=%zu summary_coverage=%zu\n",
+                    static_cast<unsigned long long>(active_request_id), turn_id.c_str(),
+                    stage_id.c_str(), static_cast<unsigned long long>(stage_sequence),
+                    static_cast<unsigned long long>(candidate_revision), messages.size(),
+                    summary_source_manifest.is_object()
+                        && summary_source_manifest.contains("messages")
+                        && summary_source_manifest["messages"].is_array()
+                        ? summary_source_manifest["messages"].size() : 0);
         }
         if (!emit_event({{"type", "status"}, {"status", "inference"}})) {
             return false;
@@ -1845,6 +1883,10 @@ bool server_ipc_context::dispatch_model_turn(
                     for (auto it = measurements.begin(); it != measurements.end(); ++it) {
                         event[it.key()] = it.value();
                     }
+                    SRV_DBG("CONTEXT_TRACE phase=validate_event_emit request=%llu turn=%s stage=%s sequence=%llu revision=%llu measurements=%s\n",
+                            static_cast<unsigned long long>(active_request_id), turn_id.c_str(),
+                            stage_id.c_str(), static_cast<unsigned long long>(stage_sequence),
+                            static_cast<unsigned long long>(candidate_revision), event.dump().c_str());
                     if (!emit_event(std::move(event))) {
                         error = "Failed to emit the native Context validation event.";
                         return false;
@@ -1855,6 +1897,11 @@ bool server_ipc_context::dispatch_model_turn(
                         return false;
                     }
                     *context_decision = decision;
+                    SRV_DBG("CONTEXT_TRACE phase=validate_reply_received request=%llu turn=%s stage=%s sequence=%llu revision=%llu decision=%s\n",
+                            static_cast<unsigned long long>(active_request_id), turn_id.c_str(),
+                            stage_id.c_str(), static_cast<unsigned long long>(stage_sequence),
+                            static_cast<unsigned long long>(candidate_revision),
+                            decision.value("decision", std::string("missing")).c_str());
                     return true;
                 };
                 http_request.context_stage = std::move(context_control);
@@ -1885,6 +1932,18 @@ bool server_ipc_context::dispatch_model_turn(
             if (has_context_source && !context_decision->is_null()) {
                 const std::string outcome = context_decision->value("decision", std::string());
                 if (outcome == "revise") {
+                    SRV_DBG("CONTEXT_TRACE phase=revision_requested request=%llu turn=%s stage=%s sequence=%llu revision=%llu messages=%zu summary_coverage=%zu\n",
+                            static_cast<unsigned long long>(active_request_id), turn_id.c_str(),
+                            stage_id.c_str(), static_cast<unsigned long long>(stage_sequence),
+                            static_cast<unsigned long long>(candidate_revision),
+                            context_decision->contains("messages")
+                                && (*context_decision)["messages"].is_array()
+                                ? (*context_decision)["messages"].size() : 0,
+                            context_decision->contains("summary_source_manifest")
+                                && (*context_decision)["summary_source_manifest"].is_object()
+                                && (*context_decision)["summary_source_manifest"].contains("messages")
+                                && (*context_decision)["summary_source_manifest"]["messages"].is_array()
+                                ? (*context_decision)["summary_source_manifest"]["messages"].size() : 0);
                     if (http_response) {
                         http_response->on_complete();
                         make_error("context_internal_error",
@@ -1927,9 +1986,18 @@ bool server_ipc_context::dispatch_model_turn(
                     context_provenance = (*context_decision)["provenance"];
                     generation["messages"] = messages;
                     ++candidate_revision;
+                    SRV_DBG("CONTEXT_TRACE phase=revision_applied request=%llu turn=%s stage=%s sequence=%llu next_revision=%llu messages=%zu\n",
+                            static_cast<unsigned long long>(active_request_id), turn_id.c_str(),
+                            stage_id.c_str(), static_cast<unsigned long long>(stage_sequence),
+                            static_cast<unsigned long long>(candidate_revision), messages.size());
                     continue;
                 }
                 if (outcome == "fail") {
+                    SRV_WRN("CONTEXT_TRACE phase=validation_failed request=%llu turn=%s stage=%s sequence=%llu revision=%llu error=%s\n",
+                            static_cast<unsigned long long>(active_request_id), turn_id.c_str(),
+                            stage_id.c_str(), static_cast<unsigned long long>(stage_sequence),
+                            static_cast<unsigned long long>(candidate_revision),
+                            context_decision->value("error", json::object()).dump().c_str());
                     if (http_response) {
                         http_response->on_complete();
                     }
@@ -1944,6 +2012,12 @@ bool server_ipc_context::dispatch_model_turn(
                             "Context validation returned an invalid failure payload.");
                     }
                     return true;
+                }
+                if (outcome == "accept") {
+                    SRV_DBG("CONTEXT_TRACE phase=validation_accepted request=%llu turn=%s stage=%s sequence=%llu revision=%llu\n",
+                            static_cast<unsigned long long>(active_request_id), turn_id.c_str(),
+                            stage_id.c_str(), static_cast<unsigned long long>(stage_sequence),
+                            static_cast<unsigned long long>(candidate_revision));
                 }
                 if (outcome != "accept") {
                     if (http_response) {
@@ -2374,6 +2448,11 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
         const std::string stage_id = payload["stage_id"].get<std::string>();
         std::string outcome;
         json reply = payload;
+        SRV_DBG("CONTEXT_TRACE phase=reply_received request=%llu turn=%s command=%s stage=%s sequence=%llu revision=%llu\n",
+                static_cast<unsigned long long>(model_turn_request_id), turn_id.c_str(),
+                command.c_str(), stage_id.c_str(),
+                static_cast<unsigned long long>(stage_sequence),
+                static_cast<unsigned long long>(candidate_revision));
 
         if (is_prepared) {
             if (!payload.contains("outcome") || !payload["outcome"].is_string()) {
@@ -2502,6 +2581,12 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
                 return true;
             }
             pending.reply = std::move(reply);
+            SRV_DBG("CONTEXT_TRACE phase=reply_accepted request=%llu turn=%s command=%s stage=%s sequence=%llu revision=%llu outcome=%s pending_operations=%zu\n",
+                    static_cast<unsigned long long>(model_turn_request_id), turn_id.c_str(),
+                    command.c_str(), stage_id.c_str(),
+                    static_cast<unsigned long long>(stage_sequence),
+                    static_cast<unsigned long long>(candidate_revision), outcome.c_str(),
+                    active_request->second.size());
         }
         context_condition.notify_all();
         response = {
