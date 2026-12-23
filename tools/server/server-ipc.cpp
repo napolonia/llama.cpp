@@ -1877,7 +1877,8 @@ bool server_ipc_context::dispatch_model_turn(
                             || !context_decision->contains("provenance")
                             || !valid_context_summary_manifest_extension(
                                 summary_source_manifest, revised_summary_source,
-                                payload.value("canonical_history_source_manifest", json()),
+                                has_canonical_history_source
+                                    ? payload["canonical_history_source_manifest"] : context_source,
                                 source_error)
                             || !valid_context_revision(
                                 messages,
