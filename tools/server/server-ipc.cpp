@@ -443,8 +443,6 @@ bool valid_context_summary_manifest_extension(
         }
         return true;
     }
-    const std::string conversation_id = canonical_history_source.value(
-        "conversation_id", std::string());
     if (!valid_context_summary_source_manifest(
             revised_summary, canonical_history_source, error)) {
         return false;
