@@ -1756,11 +1756,13 @@ bool server_ipc_context::dispatch_model_turn(
                     || !prepared.contains("provenance") || !prepared["provenance"].is_array()
                     || !valid_context_summary_manifest_extension(
                         summary_source_manifest, prepared_summary_source,
-                        payload.value("canonical_history_source_manifest", json()),
+                        has_canonical_history_source
+                            ? payload["canonical_history_source_manifest"] : context_source,
                         source_error)
                     || !valid_context_candidate(prepared["messages"], prepared["provenance"],
                         context_source, prepared_summary_source,
-                        payload.value("canonical_history_source_manifest", json()),
+                        has_canonical_history_source
+                            ? payload["canonical_history_source_manifest"] : context_source,
                         turn_id, source_error)) {
                 make_error("unsupported_content",
                     source_error.empty()
@@ -1884,7 +1886,8 @@ bool server_ipc_context::dispatch_model_turn(
                                 (*context_decision)["provenance"],
                                 context_source,
                                 revised_summary_source,
-                                payload.value("canonical_history_source_manifest", json()),
+                                has_canonical_history_source
+                                    ? payload["canonical_history_source_manifest"] : context_source,
                                 turn_id,
                                 source_error)) {
                         make_error("invalid_context_provenance",
