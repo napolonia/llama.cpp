@@ -1165,6 +1165,10 @@ bool server_ipc_context::begin_context_operation(
     if (request_id == 0 || turn_id.empty() || stage_id.empty() || stage_sequence == 0
             || (gate == context_gate::prepare && candidate_revision != 0)) {
         error = "A Context operation requires valid request, turn, stage, sequence, and initial candidate revision identities.";
+        SRV_DBG("CONTEXT_TRACE phase=operation_rejected request=%llu turn=%s stage=%s sequence=%llu revision=%llu reason=invalid_identity error=%s\n",
+                static_cast<unsigned long long>(request_id), turn_id.c_str(), stage_id.c_str(),
+                static_cast<unsigned long long>(stage_sequence),
+                static_cast<unsigned long long>(candidate_revision), error.c_str());
         return false;
     }
     std::lock_guard<std::mutex> context_lock(context_mutex);
@@ -1172,10 +1176,18 @@ bool server_ipc_context::begin_context_operation(
         std::lock_guard<std::mutex> cancellation_lock(cancellation_mutex);
         if (stopping.load() || active_request_ids.count(request_id) == 0) {
             error = "The originating model-turn request is no longer active.";
+            SRV_DBG("CONTEXT_TRACE phase=operation_rejected request=%llu turn=%s stage=%s sequence=%llu revision=%llu reason=request_not_active stopping=%d\n",
+                    static_cast<unsigned long long>(request_id), turn_id.c_str(), stage_id.c_str(),
+                    static_cast<unsigned long long>(stage_sequence),
+                    static_cast<unsigned long long>(candidate_revision), stopping.load() ? 1 : 0);
             return false;
         }
         if (cancelled_request_ids.count(request_id) != 0) {
             error = "The originating model-turn request was cancelled.";
+            SRV_DBG("CONTEXT_TRACE phase=operation_rejected request=%llu turn=%s stage=%s sequence=%llu revision=%llu reason=request_cancelled\n",
+                    static_cast<unsigned long long>(request_id), turn_id.c_str(), stage_id.c_str(),
+                    static_cast<unsigned long long>(stage_sequence),
+                    static_cast<unsigned long long>(candidate_revision));
             return false;
         }
     }
@@ -1184,6 +1196,10 @@ bool server_ipc_context::begin_context_operation(
         const auto active_turn = pending_turns.find(turn_id);
         if (active_turn == pending_turns.end() || active_turn->second.request_id != request_id) {
             error = "The Context operation does not match the active logical turn.";
+            SRV_DBG("CONTEXT_TRACE phase=operation_rejected request=%llu turn=%s stage=%s sequence=%llu revision=%llu reason=turn_correlation_mismatch\n",
+                    static_cast<unsigned long long>(request_id), turn_id.c_str(), stage_id.c_str(),
+                    static_cast<unsigned long long>(stage_sequence),
+                    static_cast<unsigned long long>(candidate_revision));
             return false;
         }
     }
@@ -1193,6 +1209,11 @@ bool server_ipc_context::begin_context_operation(
     auto & stages = pending_context_operations[request_id];
     if (stages.count(operation_key) != 0) {
         error = "A Context operation already exists for this stage and gate.";
+        SRV_DBG("CONTEXT_TRACE phase=operation_rejected request=%llu turn=%s gate=%s stage=%s sequence=%llu revision=%llu reason=duplicate_operation\n",
+                static_cast<unsigned long long>(request_id), turn_id.c_str(),
+                gate == context_gate::prepare ? "prepare" : "validate", stage_id.c_str(),
+                static_cast<unsigned long long>(stage_sequence),
+                static_cast<unsigned long long>(candidate_revision));
         return false;
     }
     stages.emplace(operation_key, pending_context_operation{
@@ -1219,6 +1240,11 @@ bool server_ipc_context::wait_for_context_reply(
     const auto request = pending_context_operations.find(request_id);
     if (request == pending_context_operations.end()) {
         error = "The Context operation is no longer pending.";
+        SRV_DBG("CONTEXT_TRACE phase=reply_wait_rejected request=%llu turn=%s gate=%s stage=%s sequence=%llu revision=%llu reason=request_operation_missing\n",
+                static_cast<unsigned long long>(request_id), turn_id.c_str(),
+                gate == context_gate::prepare ? "prepare" : "validate", stage_id.c_str(),
+                static_cast<unsigned long long>(stage_sequence),
+                static_cast<unsigned long long>(candidate_revision));
         return false;
     }
     const std::string operation_key = stage_id
@@ -1227,12 +1253,22 @@ bool server_ipc_context::wait_for_context_reply(
     const auto operation = request->second.find(operation_key);
     if (operation == request->second.end()) {
         error = "The Context operation is no longer pending.";
+        SRV_DBG("CONTEXT_TRACE phase=reply_wait_rejected request=%llu turn=%s gate=%s stage=%s sequence=%llu revision=%llu reason=stage_operation_missing\n",
+                static_cast<unsigned long long>(request_id), turn_id.c_str(),
+                gate == context_gate::prepare ? "prepare" : "validate", stage_id.c_str(),
+                static_cast<unsigned long long>(stage_sequence),
+                static_cast<unsigned long long>(candidate_revision));
         return false;
     }
     const auto & initial = operation->second;
     if (initial.turn_id != turn_id || initial.stage_sequence != stage_sequence
             || initial.candidate_revision != candidate_revision) {
         error = "The Context wait correlation does not match its registered operation.";
+        SRV_DBG("CONTEXT_TRACE phase=reply_wait_rejected request=%llu turn=%s gate=%s stage=%s sequence=%llu revision=%llu reason=correlation_mismatch\n",
+                static_cast<unsigned long long>(request_id), turn_id.c_str(),
+                gate == context_gate::prepare ? "prepare" : "validate", stage_id.c_str(),
+                static_cast<unsigned long long>(stage_sequence),
+                static_cast<unsigned long long>(candidate_revision));
         return false;
     }
 
@@ -2516,6 +2552,11 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
                     return true;
                 }
                 if (active_request_ids.count(model_turn_request_id) == 0) {
+                    SRV_DBG("CONTEXT_TRACE phase=reply_rejected request=%llu turn=%s command=%s stage=%s sequence=%llu revision=%llu reason=originating_turn_not_active\n",
+                            static_cast<unsigned long long>(model_turn_request_id), turn_id.c_str(),
+                            command.c_str(), stage_id.c_str(),
+                            static_cast<unsigned long long>(stage_sequence),
+                            static_cast<unsigned long long>(candidate_revision));
                     response = ipc_error("unknown_model_turn", "The originating model-turn request is not active.");
                     response["id"] = request_id;
                     return true;
@@ -2529,6 +2570,11 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
 
             const auto active_request = pending_context_operations.find(model_turn_request_id);
             if (active_request == pending_context_operations.end()) {
+                SRV_DBG("CONTEXT_TRACE phase=reply_rejected request=%llu turn=%s command=%s stage=%s sequence=%llu revision=%llu reason=no_pending_operations\n",
+                        static_cast<unsigned long long>(model_turn_request_id), turn_id.c_str(),
+                        command.c_str(), stage_id.c_str(),
+                        static_cast<unsigned long long>(stage_sequence),
+                        static_cast<unsigned long long>(candidate_revision));
                 response = ipc_error("context_operation_not_pending", "No Context operation is pending for the originating model-turn request.");
                 response["id"] = request_id;
                 return true;
@@ -2560,6 +2606,12 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
                         response = ipc_error("context_stage_not_pending", "The Context stage is not pending.");
                     }
                 }
+                SRV_DBG("CONTEXT_TRACE phase=reply_rejected request=%llu turn=%s command=%s stage=%s sequence=%llu revision=%llu reason=stage_or_gate_or_revision_mismatch error=%s\n",
+                        static_cast<unsigned long long>(model_turn_request_id), turn_id.c_str(),
+                        command.c_str(), stage_id.c_str(),
+                        static_cast<unsigned long long>(stage_sequence),
+                        static_cast<unsigned long long>(candidate_revision),
+                        response.value("message", std::string()).c_str());
                 response["id"] = request_id;
                 return true;
             }
