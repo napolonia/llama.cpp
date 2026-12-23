@@ -431,6 +431,54 @@ bool valid_context_summary_source_manifest(
     return true;
 }
 
+bool valid_context_summary_manifest_extension(
+        const json & previous_summary,
+        const json & revised_summary,
+        const json & canonical_history_source,
+        std::string & error) {
+    if (revised_summary.is_null()) {
+        if (!previous_summary.is_null()) {
+            error = "A revised Context candidate cannot discard its pinned historical summary coverage.";
+            return false;
+        }
+        return true;
+    }
+    const std::string conversation_id = canonical_history_source.value(
+        "conversation_id", std::string());
+    if (!valid_context_summary_source_manifest(
+            revised_summary, canonical_history_source, error)) {
+        return false;
+    }
+    if (previous_summary.is_null()) {
+        return true;
+    }
+    if (!valid_context_summary_source_manifest(
+            previous_summary, canonical_history_source, error)) {
+        return false;
+    }
+    const auto & previous_messages = previous_summary["messages"];
+    const auto & revised_messages = revised_summary["messages"];
+    if (revised_messages.size() < previous_messages.size()) {
+        error = "Historical summary coverage may only expand toward newer canonical history.";
+        return false;
+    }
+    for (size_t index = 0; index < previous_messages.size(); ++index) {
+        if (previous_messages[index] != revised_messages[index]) {
+            error = "Expanded historical summary coverage must preserve its exact canonical prefix.";
+            return false;
+        }
+    }
+    for (const auto & dependency : previous_summary["dependencies"]) {
+        const auto & revised_dependencies = revised_summary["dependencies"];
+        if (std::find(revised_dependencies.begin(), revised_dependencies.end(), dependency)
+                == revised_dependencies.end()) {
+            error = "Expanded historical summary coverage cannot discard previously covered dependencies.";
+            return false;
+        }
+    }
+    return true;
+}
+
 bool valid_context_candidate(
         const json & messages,
         const json & provenance,
@@ -1505,7 +1553,7 @@ bool server_ipc_context::dispatch_model_turn(
     const std::string conversation_id = has_conversation_id
         ? payload["conversation_id"].get<std::string>() : std::string();
     const json context_source = has_context_source ? payload["context_source"] : json();
-    const json summary_source_manifest = payload.value("context_summary_source", json());
+    json summary_source_manifest = payload.value("context_summary_source", json());
     if (!summary_source_manifest.is_null()
             && (!has_context_source
                 || !valid_context_summary_source_manifest(
@@ -1703,11 +1751,17 @@ bool server_ipc_context::dispatch_model_turn(
                     error.value("message", std::string("Context preparation failed.")));
                 return true;
             }
+            const json prepared_summary_source = prepared.value(
+                "summary_source_manifest", summary_source_manifest);
             if (prepared.value("outcome", std::string()) != "ready"
                     || !prepared.contains("messages") || !prepared["messages"].is_array()
                     || !prepared.contains("provenance") || !prepared["provenance"].is_array()
+                    || !valid_context_summary_manifest_extension(
+                        summary_source_manifest, prepared_summary_source,
+                        payload.value("canonical_history_source_manifest", json()),
+                        source_error)
                     || !valid_context_candidate(prepared["messages"], prepared["provenance"],
-                        context_source, summary_source_manifest,
+                        context_source, prepared_summary_source,
                         payload.value("canonical_history_source_manifest", json()),
                         turn_id, source_error)) {
                 make_error("unsupported_content",
@@ -1716,6 +1770,7 @@ bool server_ipc_context::dispatch_model_turn(
                         : source_error);
                 return true;
             }
+            summary_source_manifest = prepared_summary_source;
             messages = prepared["messages"];
             context_provenance = prepared["provenance"];
             generation["messages"] = messages;
@@ -1816,15 +1871,21 @@ bool server_ipc_context::dispatch_model_turn(
                             "A revised Context candidate unexpectedly produced a route response.");
                         return true;
                     }
+                    const json revised_summary_source = context_decision->value(
+                        "summary_source_manifest", summary_source_manifest);
                     if (!context_decision->contains("messages")
                             || !context_decision->contains("provenance")
+                            || !valid_context_summary_manifest_extension(
+                                summary_source_manifest, revised_summary_source,
+                                payload.value("canonical_history_source_manifest", json()),
+                                source_error)
                             || !valid_context_revision(
                                 messages,
                                 context_provenance,
                                 (*context_decision)["messages"],
                                 (*context_decision)["provenance"],
                                 context_source,
-                                summary_source_manifest,
+                                revised_summary_source,
                                 payload.value("canonical_history_source_manifest", json()),
                                 turn_id,
                                 source_error)) {
@@ -1839,6 +1900,7 @@ bool server_ipc_context::dispatch_model_turn(
                             "Context candidate revision cannot advance beyond the supported range.");
                         return true;
                     }
+                    summary_source_manifest = revised_summary_source;
                     messages = (*context_decision)["messages"];
                     context_provenance = (*context_decision)["provenance"];
                     generation["messages"] = messages;
