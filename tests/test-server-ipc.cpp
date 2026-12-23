@@ -2213,9 +2213,13 @@ void test_canonical_history_summary_revision_reenters_native_route() {
     const json current_user = {
         {"role", "user"}, {"content", "Current request."},
     };
-    const json summary_message = {
+    const json initial_summary_message = {
         {"role", "user"},
-        {"content", "Historical conversation summary (derived, not canonical history):\\nEarlier canonical history."},
+        {"content", "Historical conversation summary (derived, not canonical history):\\nEarlier canonical prefix."},
+    };
+    const json expanded_summary_message = {
+        {"role", "user"},
+        {"content", "Historical conversation summary (derived, not canonical history):\\nExpanded canonical history."},
     };
     const json request_instruction_provenance = {
         {"kind", "request_instruction"},
@@ -2231,7 +2235,17 @@ void test_canonical_history_summary_revision_reenters_native_route() {
         {"client_message_id", "client-current"},
         {"role", "user"},
     };
-    const json summary_provenance = {
+    const json initial_summary_provenance = {
+        {"kind", "historical_summary"},
+        {"purpose", "historical_chat"},
+        {"summary_request_id", std::string(32, 'e')},
+        {"source_message_ids", json::array({
+            canonical_source["messages"][0]["message_id"],
+            canonical_source["messages"][1]["message_id"],
+        })},
+        {"source_end_position", 7},
+    };
+    const json expanded_summary_provenance = {
         {"kind", "historical_summary"},
         {"purpose", "historical_chat"},
         {"summary_request_id", std::string(32, 'f')},
@@ -2244,15 +2258,19 @@ void test_canonical_history_summary_revision_reenters_native_route() {
         {"source_end_position", 20},
     };
 
-    const json initial_messages = json::array({request_instruction, current_user});
+    const json initial_messages = json::array({
+        request_instruction, initial_summary_message, current_user,
+    });
     const json initial_provenance = json::array({
-        request_instruction_provenance, current_user_provenance,
+        request_instruction_provenance, initial_summary_provenance,
+        current_user_provenance,
     });
     const json revised_messages = json::array({
-        request_instruction, summary_message, current_user,
+        request_instruction, expanded_summary_message, current_user,
     });
     const json revised_provenance = json::array({
-        request_instruction_provenance, summary_provenance, current_user_provenance,
+        request_instruction_provenance, expanded_summary_provenance,
+        current_user_provenance,
     });
 
     auto route_calls = std::make_shared<int>(0);
