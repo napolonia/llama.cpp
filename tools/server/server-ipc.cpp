@@ -655,10 +655,12 @@ bool valid_context_revision(
         const json & revised_provenance,
         const json & source_manifest,
         const json & summary_source_manifest,
+        const json & canonical_history_source_manifest,
         const std::string & active_turn_id,
         std::string & error) {
     if (!valid_context_candidate(revised_messages, revised_provenance,
-            source_manifest, summary_source_manifest, active_turn_id, error)) {
+            source_manifest, summary_source_manifest, canonical_history_source_manifest,
+            active_turn_id, error)) {
         return false;
     }
 
@@ -1640,7 +1642,8 @@ bool server_ipc_context::dispatch_model_turn(
         const std::string stage_id = turn_id + ":stage:" + std::to_string(stage_sequence);
         if (has_context_source) {
             if (!valid_context_candidate(messages, context_provenance, context_source,
-                    summary_source_manifest, turn_id, source_error)) {
+                    summary_source_manifest, payload.value("canonical_history_source_manifest", json()),
+                    turn_id, source_error)) {
                 make_error("invalid_context_provenance", source_error);
                 return true;
             }
@@ -1704,7 +1707,9 @@ bool server_ipc_context::dispatch_model_turn(
                     || !prepared.contains("messages") || !prepared["messages"].is_array()
                     || !prepared.contains("provenance") || !prepared["provenance"].is_array()
                     || !valid_context_candidate(prepared["messages"], prepared["provenance"],
-                        context_source, summary_source_manifest, turn_id, source_error)) {
+                        context_source, summary_source_manifest,
+                        payload.value("canonical_history_source_manifest", json()),
+                        turn_id, source_error)) {
                 make_error("unsupported_content",
                     source_error.empty()
                         ? "Context preparation returned an invalid candidate."
@@ -1820,6 +1825,7 @@ bool server_ipc_context::dispatch_model_turn(
                                 (*context_decision)["provenance"],
                                 context_source,
                                 summary_source_manifest,
+                                payload.value("canonical_history_source_manifest", json()),
                                 turn_id,
                                 source_error)) {
                         make_error("invalid_context_provenance",
