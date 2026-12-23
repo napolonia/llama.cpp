@@ -1993,7 +1993,7 @@ bool server_ipc_context::dispatch_model_turn(
                     continue;
                 }
                 if (outcome == "fail") {
-                    SRV_WRN("CONTEXT_TRACE phase=validation_failed request=%llu turn=%s stage=%s sequence=%llu revision=%llu error=%s\n",
+                    SRV_DBG("CONTEXT_TRACE phase=validation_failed request=%llu turn=%s stage=%s sequence=%llu revision=%llu error=%s\n",
                             static_cast<unsigned long long>(active_request_id), turn_id.c_str(),
                             stage_id.c_str(), static_cast<unsigned long long>(stage_sequence),
                             static_cast<unsigned long long>(candidate_revision),
