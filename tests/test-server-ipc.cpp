@@ -2198,7 +2198,12 @@ void test_canonical_history_summary_source_accepts_unpaired_failed_and_gapped_ro
 void test_canonical_history_summary_revision_reenters_native_route() {
     ipc_fixture fixture;
     const json canonical_source = canonical_history_summary_test_source_snapshot();
-    const json summary_source = canonical_source;
+    json summary_source = canonical_source;
+    summary_source["messages"] = json::array({
+        canonical_source["messages"][0],
+        canonical_source["messages"][1],
+    });
+    const json expanded_summary_source = canonical_source;
     json context_source = context_source_test_snapshot();
     context_source["messages"][0]["position"] = 21;
 
@@ -2332,6 +2337,7 @@ void test_canonical_history_summary_revision_reenters_native_route() {
                         {"outcome", "ready"},
                         {"messages", initial_messages},
                         {"provenance", initial_provenance},
+                        {"summary_source_manifest", summary_source},
                     }},
                 });
                 saw_prepare = true;
@@ -2349,6 +2355,7 @@ void test_canonical_history_summary_revision_reenters_native_route() {
                             {"decision", "revise"},
                             {"messages", revised_messages},
                             {"provenance", revised_provenance},
+                            {"summary_source_manifest", expanded_summary_source},
                         }},
                     });
                     saw_first_validation = true;
