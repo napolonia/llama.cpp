@@ -812,6 +812,18 @@ bool valid_context_revision(
             }
             json stable_provenance = source;
             json stable_message = messages[index];
+            // Historical summary content and coverage may be refreshed only
+            // through the separately validated monotonic canonical-prefix
+            // extension. Its position is stable even when its artifact changes.
+            if (kind == "historical_summary") {
+                stable_provenance = {
+                    {"kind", "historical_summary"},
+                    {"purpose", source.value("purpose", std::string())},
+                };
+                stable_message = {
+                    {"role", messages[index].value("role", std::string())},
+                };
+            }
             // Completed Tool results may be replaced by a source-bound summary,
             // but their protocol slot and call identity remain protected.
             if (replaceable_tool_result) {
@@ -882,6 +894,14 @@ bool valid_context_revision(
     auto stable_order_source = [](const json & message, const json & source) {
         json stable_source = source;
         stable_source.erase("message_index");
+        if (source.value("kind", std::string()) == "historical_summary") {
+            // The summary is one stable replacement slot. Its request ID and
+            // covered message IDs may change only through validated expansion.
+            return json{
+                {"kind", "historical_summary"},
+                {"purpose", source.value("purpose", std::string())},
+            };
+        }
         const std::string origin = source.value("origin", std::string());
         if (source.value("kind", std::string()) == "active_turn_addition"
                 && (origin == "native_tool_result" || origin == "native_tool_result_summary")
