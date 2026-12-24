@@ -1019,7 +1019,6 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
                             {"decision", "revise"},
                             {"messages", revised_messages},
                             {"provenance", revised_provenance},
-                            {"summary_source_manifest", trimmed_summary_source},
                         }},
                     });
                     saw_revision = true;
