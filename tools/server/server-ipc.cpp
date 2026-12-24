@@ -733,6 +733,9 @@ bool server_ipc_context::dispatch_model_turn(
 
     json messages = payload["messages"];
     json context_provenance = payload.value("context_provenance", json::array());
+    // Tool outcomes are forwarded as raw turn data. The Context Manager derives
+    // any provenance or retention policy from them.
+    json active_tool_results = json::array();
     const json tools = payload.value("tools", json::array());
     json generation = payload.value("generation", json::object());
     generation["messages"] = messages;
@@ -834,6 +837,7 @@ bool server_ipc_context::dispatch_model_turn(
                         payload.value("canonical_history_source_manifest", json())},
                     {"messages", messages},
                     {"provenance", context_provenance},
+                    {"active_tool_results", active_tool_results},
                     {"instructions", {{"messages", std::move(instructions)}}},
                     {"request_config", {
                         {"tools", tools},
@@ -1265,21 +1269,6 @@ bool server_ipc_context::dispatch_model_turn(
                 {"content", round_text.empty() ? json(nullptr) : json(round_text)},
                 {"tool_calls", std::move(assistant_tool_calls)},
             });
-            if (has_context_source) {
-                json tool_call_ids = json::array();
-                for (const auto & call : round_tool_calls) {
-                    tool_call_ids.push_back(call["id"]);
-                }
-                context_provenance.push_back({
-                    {"kind", "active_turn_addition"},
-                    {"origin", "native_tool_call"},
-                    {"turn_id", turn_id},
-                    {"message_index", messages.size() - 1},
-                    {"role", "assistant"},
-                    {"tool_call_ids", std::move(tool_call_ids)},
-                });
-            }
-
             if (!emit_event({{"type", "status"}, {"status", "waiting_for_tool_results"}})) {
                 return false;
             }
@@ -1301,17 +1290,10 @@ bool server_ipc_context::dispatch_model_turn(
                     {"tool_call_id", result["tool_call_id"]},
                     {"content", result["content"]},
                 });
-                if (has_context_source) {
-                    context_provenance.push_back({
-                        {"kind", "active_turn_addition"},
-                        {"origin", "native_tool_result"},
-                        {"turn_id", turn_id},
-                        {"status", result["status"]},
-                        {"message_index", messages.size() - 1},
-                        {"role", "tool"},
-                        {"tool_call_ids", json::array({result["tool_call_id"]})},
-                    });
-                }
+                active_tool_results.push_back({
+                    {"tool_call_id", result["tool_call_id"]},
+                    {"status", result["status"]},
+                });
             }
             if (enforce_max_tokens && remaining_max_tokens <= 0) {
                 response = {
