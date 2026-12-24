@@ -433,14 +433,28 @@ bool valid_context_summary_source_manifest(
     }
     const auto & summary_messages = summary_source["messages"];
     if (summary_messages.size() > historical_count) {
-        error = "Historical summary source extends beyond the pinned historical prefix.";
+        error = "Historical summary source extends beyond the pinned historical range.";
         return false;
     }
-    for (size_t index = 0; index < summary_messages.size(); ++index) {
-        if (summary_messages[index] != canonical_messages[index]) {
-            error = "Historical summary source does not match the pinned canonical message prefix.";
-            return false;
+    bool matches_historical_range = false;
+    for (size_t start = 0;
+         start + summary_messages.size() <= historical_count;
+         ++start) {
+        bool matches = true;
+        for (size_t offset = 0; offset < summary_messages.size(); ++offset) {
+            if (summary_messages[offset] != canonical_messages[start + offset]) {
+                matches = false;
+                break;
+            }
         }
+        if (matches) {
+            matches_historical_range = true;
+            break;
+        }
+    }
+    if (!matches_historical_range) {
+        error = "Historical summary source does not match a contiguous range of pinned canonical history.";
+        return false;
     }
     return true;
 }
