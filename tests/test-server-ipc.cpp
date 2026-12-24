@@ -1532,8 +1532,9 @@ void test_historical_summary_provenance_is_pinned_and_preserved_across_revision(
     const json source_snapshot = context_summary_test_source_snapshot();
     json summary_source = source_snapshot;
     summary_source.erase("timeline_generation");
+    // Model the one-oldest-message retry: the summary covers the
+    // remaining contiguous suffix of the originally selected source range.
     summary_source["messages"] = json::array({
-        source_snapshot["messages"][0],
         source_snapshot["messages"][1],
     });
     const json summary_message = {
@@ -1548,7 +1549,6 @@ void test_historical_summary_provenance_is_pinned_and_preserved_across_revision(
         {"purpose", "historical_chat"},
         {"summary_request_id", std::string(32, 'f')},
         {"source_message_ids", json::array({
-            source_snapshot["messages"][0]["message_id"],
             source_snapshot["messages"][1]["message_id"],
         })},
         {"source_end_position", 1},
