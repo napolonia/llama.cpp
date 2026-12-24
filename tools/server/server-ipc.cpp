@@ -285,18 +285,17 @@ bool valid_context_source_snapshot(
     }
     if (historical_summary) {
         const auto & entries = source["messages"];
-        if (current_user_count != 0 || entries.empty() || entries.size() % 2 != 0) {
-            error = "Historical summary source must contain complete historical user/assistant pairs only.";
+        if (current_user_count != 0 || entries.empty()) {
+            error = "Historical summary source must contain historical messages only.";
             return false;
         }
-        for (size_t index = 0; index < entries.size(); index += 2) {
-            const auto & user = entries[index];
-            const auto & assistant = entries[index + 1];
-            if (user["role"] != "user" || assistant["role"] != "assistant"
-                    || assistant["position"].get<int64_t>() != user["position"].get<int64_t>() + 1
-                    || (index > 0 && user["position"].get<int64_t>()
-                        != entries[index - 1]["position"].get<int64_t>() + 1)) {
-                error = "Historical summary source is not an oldest-first contiguous sequence of complete turns.";
+        // Summary source membership is selected by the Worker. Keep the native
+        // boundary focused on provenance integrity and ordering, not on imposing
+        // conversational turn-shape restrictions on model input.
+        for (size_t index = 1; index < entries.size(); ++index) {
+            if (entries[index]["position"].get<int64_t>()
+                    != entries[index - 1]["position"].get<int64_t>() + 1) {
+                error = "Historical summary source is not an oldest-first contiguous sequence.";
                 return false;
             }
         }
