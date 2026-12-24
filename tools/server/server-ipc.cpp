@@ -815,14 +815,6 @@ bool server_ipc_context::dispatch_model_turn(
                 make_error(should_stop() ? "cancelled" : "context_internal_error", source_error);
                 return true;
             }
-            json instructions = json::array();
-            for (const auto & message : messages) {
-                if (message.is_object() && message.contains("role")
-                        && message["role"].is_string()
-                        && (message["role"] == "system" || message["role"] == "developer")) {
-                    instructions.push_back(message);
-                }
-            }
             json request_config = payload.value("generation", json::object());
             request_config.erase("messages");
             request_config.erase("tools");
@@ -839,14 +831,10 @@ bool server_ipc_context::dispatch_model_turn(
                     {"messages", messages},
                     {"provenance", context_provenance},
                     {"active_tool_results", active_tool_results},
-                    {"instructions", {{"messages", std::move(instructions)}}},
                     {"request_config", {
                         {"tools", tools},
                         {"generation", std::move(request_config)},
                     }},
-                    {"dependencies", {{"items",
-                        context_source.is_object() && context_source.contains("dependencies")
-                            ? context_source["dependencies"] : json::array()}}},
                 })) {
                 return false;
             }
