@@ -697,9 +697,9 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                         "Context preparation lost the pinned conversation identity");
                 require(data.at("dependencies").at("items") == source_snapshot["dependencies"],
                         "Context preparation did not expose the source dependencies");
-                require(data.at("messages").size() == data.at("provenance").size(),
-                        "Context preparation messages and provenance are not aligned");
                 if (stage_sequence == 1) {
+                    require(data.at("active_tool_results").empty(),
+                            "initial Context preparation unexpectedly included Tool outcomes");
                     require(data.at("stage_id") == "turn-tool:stage:1",
                             "initial Context stage identity was not native-generated as expected");
                     require(data.at("messages").size() == 1
@@ -711,19 +711,31 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                     require(data.at("stage_id") == "turn-tool:stage:2",
                             "Tool continuation did not receive a new Context stage identity");
                     require(data.at("messages").size() == 3
-                            && data.at("provenance").size() == 3,
-                            "Tool continuation Context preparation lost active-turn messages or provenance");
-                    require(data.at("provenance")[1].at("kind") == "active_turn_addition"
-                            && data.at("provenance")[1].at("origin") == "native_tool_call"
-                            && data.at("provenance")[1].at("turn_id") == "turn-tool"
-                            && data.at("provenance")[1].at("tool_call_ids")[0] == "call-1",
-                            "native Tool-call addition was not represented with its logical-turn identity");
-                    require(data.at("provenance")[2].at("kind") == "active_turn_addition"
-                            && data.at("provenance")[2].at("origin") == "native_tool_result"
-                            && data.at("provenance")[2].at("turn_id") == "turn-tool"
-                            && data.at("provenance")[2].at("status") == "completed"
-                            && data.at("provenance")[2].at("tool_call_ids")[0] == "call-1",
-                            "native Tool result was not represented with its call identity and explicit status");
+                            && data.at("provenance") == initial_provenance,
+                            "native IPC altered Context provenance while appending Tool messages");
+                    require(data.at("active_tool_results") == json::array({
+                                {{"tool_call_id", "call-1"}, {"status", "completed"}},
+                            }),
+                            "native IPC did not forward raw Tool outcome metadata");
+                    // Simulate the Context Manager deriving provenance from the
+                    // appended messages and raw Tool outcome.
+                    tool_stage_provenance.push_back({
+                        {"kind", "active_turn_addition"},
+                        {"origin", "native_tool_call"},
+                        {"turn_id", "turn-tool"},
+                        {"message_index", 1},
+                        {"role", "assistant"},
+                        {"tool_call_ids", json::array({"call-1"})},
+                    });
+                    tool_stage_provenance.push_back({
+                        {"kind", "active_turn_addition"},
+                        {"origin", "native_tool_result"},
+                        {"turn_id", "turn-tool"},
+                        {"status", "completed"},
+                        {"message_index", 2},
+                        {"role", "tool"},
+                        {"tool_call_ids", json::array({"call-1"})},
+                    });
                     tool_stage_candidate[2]["content"] = "Completed Tool result summary.";
                     tool_stage_provenance[2]["origin"] = "native_tool_result_summary";
                     tool_stage_provenance[2]["tool_name"] = "lookup";
@@ -743,7 +755,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                         {"candidate_revision", 0},
                         {"outcome", "ready"},
                         {"messages", data["messages"]},
-                        {"provenance", data["provenance"]},
+                        {"provenance", stage_sequence == 1 ? data["provenance"] : tool_stage_provenance},
                     }},
                 });
             } else if (data.value("type", "") == "context_validate") {
