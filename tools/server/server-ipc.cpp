@@ -483,21 +483,41 @@ bool valid_context_summary_manifest_extension(
     }
     const auto & previous_messages = previous_summary["messages"];
     const auto & revised_messages = revised_summary["messages"];
-    if (revised_messages.size() < previous_messages.size()) {
-        error = "Historical summary coverage may only expand toward newer canonical history.";
-        return false;
-    }
-    for (size_t index = 0; index < previous_messages.size(); ++index) {
-        if (previous_messages[index] != revised_messages[index]) {
-            error = "Expanded historical summary coverage must preserve its exact canonical prefix.";
-            return false;
+    bool expands_toward_newer_history = revised_messages.size() >= previous_messages.size();
+    if (expands_toward_newer_history) {
+        for (size_t index = 0; index < previous_messages.size(); ++index) {
+            if (previous_messages[index] != revised_messages[index]) {
+                expands_toward_newer_history = false;
+                break;
+            }
         }
     }
-    for (const auto & dependency : previous_summary["dependencies"]) {
-        const auto & revised_dependencies = revised_summary["dependencies"];
-        if (std::find(revised_dependencies.begin(), revised_dependencies.end(), dependency)
-                == revised_dependencies.end()) {
-            error = "Expanded historical summary coverage cannot discard previously covered dependencies.";
+    bool trims_oldest_history = revised_messages.size() < previous_messages.size();
+    if (trims_oldest_history) {
+        const size_t offset = previous_messages.size() - revised_messages.size();
+        for (size_t index = 0; index < revised_messages.size(); ++index) {
+            if (previous_messages[offset + index] != revised_messages[index]) {
+                trims_oldest_history = false;
+                break;
+            }
+        }
+    }
+    if (!expands_toward_newer_history && !trims_oldest_history) {
+        error = "Revised historical summary coverage must extend the pinned prefix or trim its oldest messages.";
+        return false;
+    }
+    const auto & previous_dependencies = previous_summary["dependencies"];
+    const auto & revised_dependencies = revised_summary["dependencies"];
+    const auto & required_dependencies = trims_oldest_history
+        ? revised_dependencies : previous_dependencies;
+    const auto & available_dependencies = trims_oldest_history
+        ? previous_dependencies : revised_dependencies;
+    for (const auto & dependency : required_dependencies) {
+        if (std::find(available_dependencies.begin(), available_dependencies.end(), dependency)
+                == available_dependencies.end()) {
+            error = trims_oldest_history
+                ? "Trimmed historical summary coverage contains a dependency outside its pinned source."
+                : "Expanded historical summary coverage cannot discard previously covered dependencies.";
             return false;
         }
     }
