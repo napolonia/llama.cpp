@@ -1592,8 +1592,12 @@ void test_historical_summary_provenance_is_pinned_and_preserved_across_revision(
         summary_provenance, recent_user_provenance,
         recent_assistant_provenance, current_provenance,
     });
+    json trimmed_summary_provenance = summary_provenance;
+    trimmed_summary_provenance["source_message_ids"] = json::array({
+        source_snapshot["messages"][1]["message_id"],
+    });
     const json revised_messages = json::array({summary_message, current_user});
-    const json revised_provenance = json::array({summary_provenance, current_provenance});
+    const json revised_provenance = json::array({trimmed_summary_provenance, current_provenance});
 
     auto route_calls = std::make_shared<int>(0);
     auto observed_messages = std::make_shared<std::vector<json>>();
