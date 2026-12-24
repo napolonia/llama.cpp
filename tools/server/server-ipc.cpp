@@ -685,6 +685,7 @@ bool server_ipc_context::dispatch_model_turn(
             turn_id.c_str(),
             payload.dump().c_str());
     std::string turn_error;
+    std::string source_error;
     if (!begin_turn(turn_id, active_request_id, turn_error)) {
         response = ipc_error("turn_registration_failed", turn_error);
         response["id"] = request_id;
