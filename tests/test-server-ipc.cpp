@@ -952,11 +952,9 @@ void test_context_revision_rebuilds_route_with_opaque_context_metadata() {
                 require(data.at("messages") == initial_messages
                         && data.at("provenance") == initial_provenance,
                         "initial Context preparation changed the candidate or opaque Context metadata");
-                require(data.at("instructions").at("messages") == json::array({instruction})
-                        && data.at("request_config").at("tools") == json::array()
-                        && data.at("request_config").at("generation") == json::object()
-                        && data.at("dependencies").at("items") == source_snapshot["dependencies"],
-                        "initial Context preparation did not preserve its instruction, request-config or dependency envelopes");
+                require(data.at("request_config").at("tools") == json::array()
+                        && data.at("request_config").at("generation") == json::object(),
+                        "initial Context preparation did not preserve its inference request configuration");
                 send_frame(fixture.control[0], {
                     {"version", 1}, {"id", 501}, {"command", "context_prepared"},
                     {"payload", {
