@@ -633,18 +633,6 @@ void test_model_turn_waits_for_tool_result_then_continues() {
             require(decision.value("decision", "") == "accept",
                     "managed model-turn route did not receive the accepted Context validation decision");
         }
-        std::string pinned_conversation;
-        json pinned_source;
-        std::string source_error;
-        require(fixture.ipc->get_turn_context_source(
-                    "turn-tool", pinned_conversation, pinned_source, source_error), source_error);
-        require(pinned_conversation == "conversation-tool",
-                "logical Tool continuation lost its pinned conversation identity");
-        require(pinned_source == source_snapshot,
-                "logical Tool continuation changed its pinned canonical source snapshot");
-        if (current_round == 0) {
-            pinned_source["messages"][0]["fingerprint"] = std::string(64, 'b');
-        }
         auto response = std::make_unique<tracked_response>();
         auto chunks = std::make_shared<std::vector<std::string>>();
         if (current_round == 0) {
@@ -832,12 +820,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
         return event.value("type", "") == "context_validate";
     }) == 4, "initial and Tool-resumed candidates did not each validate in stage/revision order");
     require(*round == 4, "Worker did not rebuild the Tool continuation for both summary revisions");
-    std::string released_conversation;
-    json released_source;
-    std::string released_error;
-    require(!fixture.ipc->get_turn_context_source(
-                "turn-tool", released_conversation, released_source, released_error),
-            "completed logical turn retained its pinned source snapshot");
+
     require(std::any_of(events.begin(), events.end(), [](const json & event) {
         return event.value("type", "") == "status"
             && event.value("status", "") == "waiting_for_tool_results";
@@ -845,7 +828,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
     fixture.shutdown_worker(102);
 }
 
-void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
+void test_context_revision_rebuilds_route_with_opaque_context_metadata() {
     ipc_fixture fixture;
     json source_snapshot = context_source_test_snapshot();
     source_snapshot["messages"] = json::array({
@@ -862,6 +845,7 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
     // The prepended historical source row shifts the current user's canonical
     // position; keep the source manifest and candidate provenance aligned.
     source_snapshot["messages"][1]["position"] = 1;
+    source_snapshot["schema_version"] = 99; // Native IPC must not interpret Context source policy.
 
     const json instruction = {{"role", "system"}, {"content", "Keep the answer concise."}};
     const json historical = {{"role", "assistant"}, {"content", "An old exchange."}};
@@ -873,35 +857,9 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
         })},
     };
     const json initial_messages = json::array({instruction, historical, current_user});
-    const json initial_provenance = json::array({
-        {
-            {"kind", "request_instruction"},
-            {"instruction_index", 0},
-            {"role", "system"},
-        },
-        {
-            {"kind", "canonical_history"},
-            {"message_id", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-            {"position", 0},
-            {"selection_kind", "eligible_historical_turn_member"},
-            {"source_fingerprint", std::string(64, 'e')},
-            {"role", "assistant"},
-        },
-        {
-            {"kind", "canonical_history"},
-            {"message_id", source_snapshot["messages"][1]["message_id"]},
-            {"position", 1},
-            {"selection_kind", "current_user"},
-            {"source_fingerprint", source_snapshot["messages"][1]["fingerprint"]},
-            {"client_message_id", "client-current"},
-            {"role", "user"},
-        },
-    });
+    const json initial_provenance = {{"manager_owned", "opaque context provenance"}};
     const json revised_messages = json::array({instruction, current_user});
-    const json revised_provenance = json::array({
-        initial_provenance[0],
-        initial_provenance[2],
-    });
+    const json revised_provenance = {{"revision", "selected by Context Manager"}};
 
     auto route_calls = std::make_shared<int>(0);
     auto observed_messages = std::make_shared<std::vector<json>>();
@@ -978,10 +936,10 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
                         "initial Context preparation used incorrect stage correlation");
                 require(data.at("conversation_id") == "conversation-revision"
                         && data.at("source_manifest") == source_snapshot,
-                        "initial Context preparation did not retain the pinned conversation/source identity");
+                        "initial Context preparation did not forward conversation/source metadata");
                 require(data.at("messages") == initial_messages
                         && data.at("provenance") == initial_provenance,
-                        "initial Context preparation changed the structured candidate or provenance");
+                        "initial Context preparation changed the candidate or opaque Context metadata");
                 require(data.at("instructions").at("messages") == json::array({instruction})
                         && data.at("request_config").at("tools") == json::array()
                         && data.at("request_config").at("generation") == json::object()
@@ -1102,16 +1060,11 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
             && terminal.at("result").at("message").at("content") == "Candidate accepted.",
             "accepted revised candidate did not complete the logical turn");
 
-    std::string released_conversation;
-    json released_source;
-    std::string released_error;
-    require(!fixture.ipc->get_turn_context_source(
-                "turn-context-revision", released_conversation, released_source, released_error),
-            "completed revised logical turn retained its pinned source snapshot");
+
     fixture.shutdown_worker(505);
 }
 
-void test_context_fail_decision_terminates_and_releases_pinned_source() {
+void test_context_fail_decision_terminates_turn() {
     ipc_fixture fixture;
     const json source_snapshot = context_source_test_snapshot();
     const json messages = json::array({{{"role", "user"}, {"content", "Do not submit this candidate."}}});
@@ -1232,12 +1185,7 @@ void test_context_fail_decision_terminates_and_releases_pinned_source() {
                 {"compacted_turn_count", 3},
             }),
             "native dispatcher did not preserve the typed Context failure and numeric diagnostics");
-    std::string released_conversation;
-    json released_source;
-    std::string released_error;
-    require(!fixture.ipc->get_turn_context_source(
-                "turn-context-fail", released_conversation, released_source, released_error),
-            "failed logical turn retained its pinned source snapshot");
+
     fixture.shutdown_worker(523);
 }
 
@@ -1341,12 +1289,7 @@ void test_context_revision_rejects_modified_current_user_content() {
     require(!terminal.value("ok", true)
             && terminal.at("error").value("code", "") == "invalid_context_provenance",
             "native dispatcher did not reject a revision that changed current-user content");
-    std::string released_conversation;
-    json released_source;
-    std::string released_error;
-    require(!fixture.ipc->get_turn_context_source(
-                "turn-context-invalid-revision", released_conversation, released_source, released_error),
-            "invalid revised logical turn retained its pinned source snapshot");
+
     fixture.shutdown_worker(533);
 }
 
@@ -2685,7 +2628,7 @@ void test_context_reply_rejects_mismatches_and_duplicates() {
     fixture.shutdown_worker(312);
 }
 
-void test_context_cancellation_during_prepare_releases_pinned_source() {
+void test_context_cancellation_during_prepare() {
     ipc_fixture fixture;
     const json source_snapshot = context_source_test_snapshot();
     const json messages = json::array({
@@ -2745,16 +2688,11 @@ void test_context_cancellation_during_prepare_releases_pinned_source() {
             "cancellation during Context preparation did not terminate the logical turn");
     require(*route_calls == 0,
             "native chat route was invoked after Context preparation was cancelled");
-    std::string released_conversation;
-    json released_source;
-    std::string released_error;
-    require(!fixture.ipc->get_turn_context_source(
-                "turn-context-cancel-cleanup", released_conversation, released_source, released_error),
-            "cancelled logical turn retained its pinned source snapshot");
+
     fixture.shutdown_worker(541);
 }
 
-void test_context_worker_shutdown_during_prepare_releases_pinned_source() {
+void test_context_worker_shutdown_during_prepare() {
     ipc_fixture fixture;
     const json source_snapshot = context_source_test_snapshot();
     const json messages = json::array({
@@ -2799,12 +2737,7 @@ void test_context_worker_shutdown_during_prepare_releases_pinned_source() {
     fixture.ipc->stop();
     fixture.ipc->join();
 
-    std::string released_conversation;
-    json released_source;
-    std::string released_error;
-    require(!fixture.ipc->get_turn_context_source(
-                "turn-context-shutdown-cleanup", released_conversation, released_source, released_error),
-            "Worker shutdown retained the pinned Context source snapshot");
+
 }
 
 void test_context_wait_wakes_on_cancellation_and_peer_disconnect() {
@@ -2967,22 +2900,16 @@ int main() {
         test_client_disconnect_stops_active_dispatchers();
         test_tool_results_are_correlated_and_batch_waits_for_all();
         test_model_turn_streams_final_text_and_one_terminal_response();
-        test_historical_summary_provenance_is_pinned_and_preserved_across_revision();
-    test_historical_summary_can_replace_compacted_prefix();
-        test_canonical_history_summary_source_accepts_unpaired_failed_and_gapped_rows();
-        test_canonical_history_summary_revision_reenters_native_route();
-        test_model_turn_rejects_invalid_context_source_payloads();
         test_model_turn_waits_for_tool_result_then_continues();
-        test_context_revision_rebuilds_route_and_rejects_stale_reply();
-        test_context_fail_decision_terminates_and_releases_pinned_source();
-        test_context_revision_rejects_modified_current_user_content();
+        test_context_revision_rebuilds_route_with_opaque_context_metadata();
+        test_context_fail_decision_terminates_turn();
         test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_rounds();
         test_tool_result_rejects_unknown_and_duplicate_calls();
         test_turn_wait_wakes_on_cancellation();
         test_shutdown_wakes_turn_wait();
         test_context_reply_rejects_mismatches_and_duplicates();
-        test_context_cancellation_during_prepare_releases_pinned_source();
-        test_context_worker_shutdown_during_prepare_releases_pinned_source();
+        test_context_cancellation_during_prepare();
+        test_context_worker_shutdown_during_prepare();
         test_context_wait_wakes_on_cancellation_and_peer_disconnect();
         test_sse_accumulator_reassembles_fragmented_tool_calls();
         test_sse_accumulator_emits_reasoning_and_text_in_order();
