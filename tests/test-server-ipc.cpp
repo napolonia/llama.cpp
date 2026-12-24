@@ -695,8 +695,8 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                         "Context preparation did not expose the pinned canonical source snapshot");
                 require(data.at("conversation_id") == "conversation-tool",
                         "Context preparation lost the pinned conversation identity");
-                require(data.at("dependencies").at("items") == source_snapshot["dependencies"],
-                        "Context preparation did not expose the source dependencies");
+                require(data.at("source_manifest").at("dependencies") == source_snapshot["dependencies"],
+                        "Context preparation did not forward the source manifest unchanged");
                 if (stage_sequence == 1) {
                     require(data.at("active_tool_results").empty(),
                             "initial Context preparation unexpectedly included Tool outcomes");
