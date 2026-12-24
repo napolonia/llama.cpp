@@ -1019,6 +1019,7 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
                             {"decision", "revise"},
                             {"messages", revised_messages},
                             {"provenance", revised_provenance},
+                            {"summary_source_manifest", trimmed_summary_source},
                         }},
                     });
                     saw_revision = true;
@@ -1535,6 +1536,11 @@ void test_historical_summary_provenance_is_pinned_and_preserved_across_revision(
     // Model the one-oldest-message retry: the summary covers the
     // remaining contiguous suffix, even when it begins mid-turn.
     summary_source["messages"] = json::array({
+        source_snapshot["messages"][0],
+        source_snapshot["messages"][1],
+    });
+    json trimmed_summary_source = summary_source;
+    trimmed_summary_source["messages"] = json::array({
         source_snapshot["messages"][1],
     });
     const json summary_message = {
@@ -1549,6 +1555,7 @@ void test_historical_summary_provenance_is_pinned_and_preserved_across_revision(
         {"purpose", "historical_chat"},
         {"summary_request_id", std::string(32, 'f')},
         {"source_message_ids", json::array({
+            source_snapshot["messages"][0]["message_id"],
             source_snapshot["messages"][1]["message_id"],
         })},
         {"source_end_position", 1},
