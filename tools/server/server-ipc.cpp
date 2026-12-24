@@ -381,14 +381,28 @@ bool valid_context_summary_source_manifest(
         const auto & canonical_messages = source_manifest["messages"];
         const auto & summary_messages = summary_source["messages"];
         if (summary_messages.empty() || summary_messages.size() > canonical_messages.size()) {
-            error = "Historical summary source must be a non-empty prefix of canonical history.";
+            error = "Historical summary source must be a non-empty contiguous range of canonical history.";
             return false;
         }
-        for (size_t index = 0; index < summary_messages.size(); ++index) {
-            if (summary_messages[index] != canonical_messages[index]) {
-                error = "Historical summary source does not match the pinned canonical history prefix.";
-                return false;
+        bool matches_canonical_range = false;
+        for (size_t start = 0;
+             start + summary_messages.size() <= canonical_messages.size();
+             ++start) {
+            bool matches = true;
+            for (size_t offset = 0; offset < summary_messages.size(); ++offset) {
+                if (summary_messages[offset] != canonical_messages[start + offset]) {
+                    matches = false;
+                    break;
+                }
             }
+            if (matches) {
+                matches_canonical_range = true;
+                break;
+            }
+        }
+        if (!matches_canonical_range) {
+            error = "Historical summary source does not match a contiguous range of pinned canonical history.";
+            return false;
         }
         for (const auto & dependency : summary_source["dependencies"]) {
             const auto & canonical_dependencies = source_manifest["dependencies"];
