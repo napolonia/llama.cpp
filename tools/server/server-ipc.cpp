@@ -40,6 +40,20 @@ bool valid_request_id(const json & value) {
     return value.is_number_integer() && value.get<long long>() > 0;
 }
 
+bool valid_nonnegative_integer(const json & value) {
+    return value.is_number_integer() && value.get<int64_t>() >= 0;
+}
+
+bool valid_nonempty_string(const json & value) {
+    return value.is_string() && !value.get<std::string>().empty();
+}
+
+bool valid_error_envelope(const json & value) {
+    return value.is_object()
+        && value.contains("code") && valid_nonempty_string(value["code"])
+        && value.contains("message") && valid_nonempty_string(value["message"]);
+}
+
 
 }
 
@@ -1473,15 +1487,14 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             }
             outcome = payload["outcome"].get<std::string>();
             if (outcome == "ready") {
-                if (!payload.contains("messages") || !payload["messages"].is_array()
-                        || !payload.contains("provenance") || !payload["provenance"].is_array()) {
-                    response = ipc_error("invalid_payload", "A ready context_prepared reply requires messages and provenance arrays.");
+                if (!payload.contains("messages") || !payload["messages"].is_array()) {
+                    response = ipc_error("invalid_payload", "A ready context_prepared reply requires a messages array.");
                     response["id"] = request_id;
                     return true;
                 }
             } else if (outcome == "fail") {
-                if (!payload.contains("error") || !valid_context_error(payload["error"])) {
-                    response = ipc_error("invalid_payload", "A failed context_prepared reply requires a typed error object.");
+                if (!payload.contains("error") || !valid_error_envelope(payload["error"])) {
+                    response = ipc_error("invalid_payload", "A failed context_prepared reply requires an error object with code and message.");
                     response["id"] = request_id;
                     return true;
                 }
@@ -1498,15 +1511,14 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             }
             outcome = payload["decision"].get<std::string>();
             if (outcome == "revise") {
-                if (!payload.contains("messages") || !payload["messages"].is_array()
-                        || !payload.contains("provenance") || !payload["provenance"].is_array()) {
-                    response = ipc_error("invalid_payload", "A revise context_decision requires replacement messages and provenance arrays.");
+                if (!payload.contains("messages") || !payload["messages"].is_array()) {
+                    response = ipc_error("invalid_payload", "A revise context_decision requires a replacement messages array.");
                     response["id"] = request_id;
                     return true;
                 }
             } else if (outcome == "fail") {
-                if (!payload.contains("error") || !valid_context_error(payload["error"])) {
-                    response = ipc_error("invalid_payload", "A failed context_decision requires a typed error object.");
+                if (!payload.contains("error") || !valid_error_envelope(payload["error"])) {
+                    response = ipc_error("invalid_payload", "A failed context_decision requires an error object with code and message.");
                     response["id"] = request_id;
                     return true;
                 }
