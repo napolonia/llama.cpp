@@ -1330,6 +1330,53 @@ json context_source_test_snapshot() {
     };
 }
 
+struct context_turn_gate {
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool entered = false;
+    bool released = false;
+};
+
+std::shared_ptr<context_turn_gate> start_context_test_turn(
+        ipc_fixture & fixture, uint64_t request_id, const std::string & turn_id) {
+    auto gate = std::make_shared<context_turn_gate>();
+    fixture.routes.post_chat_completions = [gate](const server_http_req & req) {
+        {
+            std::unique_lock<std::mutex> lock(gate->mutex);
+            gate->entered = true;
+            gate->condition.notify_all();
+            gate->condition.wait(lock, [&]() { return gate->released || req.should_stop(); });
+        }
+        auto response = std::make_unique<tracked_response>();
+        auto chunks = std::make_shared<std::vector<std::string>>(std::vector<std::string>{
+            R"(data: {"choices":[{"delta":{"content":"done"},"finish_reason":null}]})" "\n\n",
+            R"(data: {"choices":[{"delta":{},"finish_reason":"stop"}]})" "\n\n",
+            "data: [DONE]\n\n",
+        });
+        response->next = [chunks, index = size_t(0)](std::string & chunk) mutable {
+            if (index >= chunks->size()) return false;
+            chunk = (*chunks)[index++];
+            return index < chunks->size();
+        };
+        return response;
+    };
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", request_id}, {"command", "model_turn"},
+        {"payload", {
+            {"turn_id", turn_id},
+            {"messages", json::array({{{"role", "user"}, {"content", "test"}}})},
+            {"tools", json::array()},
+            {"generation", json::object()},
+        }},
+    });
+    {
+        std::unique_lock<std::mutex> lock(gate->mutex);
+        require(gate->condition.wait_for(lock, std::chrono::seconds(5), [&]() { return gate->entered; }),
+                "Context test model turn did not enter the native route");
+    }
+    return gate;
+}
+
 void release_context_test_turn(const std::shared_ptr<context_turn_gate> & gate) {
     {
         std::lock_guard<std::mutex> lock(gate->mutex);
