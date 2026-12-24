@@ -679,7 +679,6 @@ bool server_ipc_context::dispatch_model_turn(
     const std::string conversation_id = has_conversation_id
         ? payload["conversation_id"].get<std::string>() : std::string();
     const json context_source = has_context_source ? payload["context_source"] : json();
-    json summary_source_manifest = payload.value("context_summary_source", json());
     SRV_DBG("CHAT_TRACE ipc_request=%llu turn=%s stage=llama_ipc_received payload=%s",
             static_cast<unsigned long long>(active_request_id),
             turn_id.c_str(),
@@ -825,9 +824,6 @@ bool server_ipc_context::dispatch_model_turn(
                     {"candidate_revision", candidate_revision},
                     {"conversation_id", conversation_id},
                     {"source_manifest", context_source},
-                    {"summary_source_manifest", summary_source_manifest},
-                    {"canonical_history_source_manifest",
-                        payload.value("canonical_history_source_manifest", json())},
                     {"messages", messages},
                     {"provenance", context_provenance},
                     {"active_tool_results", active_tool_results},
@@ -864,8 +860,6 @@ bool server_ipc_context::dispatch_model_turn(
                     "Context preparation did not return a ready outcome with a messages array.");
                 return true;
             }
-            summary_source_manifest = prepared.value(
-                "summary_source_manifest", summary_source_manifest);
             messages = prepared["messages"];
             context_provenance = prepared.value("provenance", json::array());
             generation["messages"] = messages;
@@ -997,8 +991,6 @@ bool server_ipc_context::dispatch_model_turn(
                             "Context candidate revision cannot advance beyond the supported range.");
                         return true;
                     }
-                    summary_source_manifest = context_decision->value(
-                        "summary_source_manifest", summary_source_manifest);
                     messages = (*context_decision)["messages"];
                     context_provenance = context_decision->value(
                         "provenance", context_provenance);
