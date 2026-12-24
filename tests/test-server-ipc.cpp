@@ -633,18 +633,6 @@ void test_model_turn_waits_for_tool_result_then_continues() {
             require(decision.value("decision", "") == "accept",
                     "managed model-turn route did not receive the accepted Context validation decision");
         }
-        std::string pinned_conversation;
-        json pinned_source;
-        std::string source_error;
-        require(fixture.ipc->get_turn_context_source(
-                    "turn-tool", pinned_conversation, pinned_source, source_error), source_error);
-        require(pinned_conversation == "conversation-tool",
-                "logical Tool continuation lost its pinned conversation identity");
-        require(pinned_source == source_snapshot,
-                "logical Tool continuation changed its pinned canonical source snapshot");
-        if (current_round == 0) {
-            pinned_source["messages"][0]["fingerprint"] = std::string(64, 'b');
-        }
         auto response = std::make_unique<tracked_response>();
         auto chunks = std::make_shared<std::vector<std::string>>();
         if (current_round == 0) {
@@ -707,11 +695,11 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                         "Context preparation did not expose the pinned canonical source snapshot");
                 require(data.at("conversation_id") == "conversation-tool",
                         "Context preparation lost the pinned conversation identity");
-                require(data.at("dependencies").at("items") == source_snapshot["dependencies"],
-                        "Context preparation did not expose the source dependencies");
-                require(data.at("messages").size() == data.at("provenance").size(),
-                        "Context preparation messages and provenance are not aligned");
+                require(data.at("source_manifest").at("dependencies") == source_snapshot["dependencies"],
+                        "Context preparation did not forward the source manifest unchanged");
                 if (stage_sequence == 1) {
+                    require(data.at("active_tool_results").empty(),
+                            "initial Context preparation unexpectedly included Tool outcomes");
                     require(data.at("stage_id") == "turn-tool:stage:1",
                             "initial Context stage identity was not native-generated as expected");
                     require(data.at("messages").size() == 1
@@ -723,19 +711,31 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                     require(data.at("stage_id") == "turn-tool:stage:2",
                             "Tool continuation did not receive a new Context stage identity");
                     require(data.at("messages").size() == 3
-                            && data.at("provenance").size() == 3,
-                            "Tool continuation Context preparation lost active-turn messages or provenance");
-                    require(data.at("provenance")[1].at("kind") == "active_turn_addition"
-                            && data.at("provenance")[1].at("origin") == "native_tool_call"
-                            && data.at("provenance")[1].at("turn_id") == "turn-tool"
-                            && data.at("provenance")[1].at("tool_call_ids")[0] == "call-1",
-                            "native Tool-call addition was not represented with its logical-turn identity");
-                    require(data.at("provenance")[2].at("kind") == "active_turn_addition"
-                            && data.at("provenance")[2].at("origin") == "native_tool_result"
-                            && data.at("provenance")[2].at("turn_id") == "turn-tool"
-                            && data.at("provenance")[2].at("status") == "completed"
-                            && data.at("provenance")[2].at("tool_call_ids")[0] == "call-1",
-                            "native Tool result was not represented with its call identity and explicit status");
+                            && data.at("provenance") == initial_provenance,
+                            "native IPC altered Context provenance while appending Tool messages");
+                    require(data.at("active_tool_results") == json::array({
+                                {{"tool_call_id", "call-1"}, {"status", "completed"}},
+                            }),
+                            "native IPC did not forward raw Tool outcome metadata");
+                    // Simulate the Context Manager deriving provenance from the
+                    // appended messages and raw Tool outcome.
+                    tool_stage_provenance.push_back({
+                        {"kind", "active_turn_addition"},
+                        {"origin", "native_tool_call"},
+                        {"turn_id", "turn-tool"},
+                        {"message_index", 1},
+                        {"role", "assistant"},
+                        {"tool_call_ids", json::array({"call-1"})},
+                    });
+                    tool_stage_provenance.push_back({
+                        {"kind", "active_turn_addition"},
+                        {"origin", "native_tool_result"},
+                        {"turn_id", "turn-tool"},
+                        {"status", "completed"},
+                        {"message_index", 2},
+                        {"role", "tool"},
+                        {"tool_call_ids", json::array({"call-1"})},
+                    });
                     tool_stage_candidate[2]["content"] = "Completed Tool result summary.";
                     tool_stage_provenance[2]["origin"] = "native_tool_result_summary";
                     tool_stage_provenance[2]["tool_name"] = "lookup";
@@ -755,7 +755,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
                         {"candidate_revision", 0},
                         {"outcome", "ready"},
                         {"messages", data["messages"]},
-                        {"provenance", data["provenance"]},
+                        {"provenance", stage_sequence == 1 ? data["provenance"] : tool_stage_provenance},
                     }},
                 });
             } else if (data.value("type", "") == "context_validate") {
@@ -832,12 +832,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
         return event.value("type", "") == "context_validate";
     }) == 4, "initial and Tool-resumed candidates did not each validate in stage/revision order");
     require(*round == 4, "Worker did not rebuild the Tool continuation for both summary revisions");
-    std::string released_conversation;
-    json released_source;
-    std::string released_error;
-    require(!fixture.ipc->get_turn_context_source(
-                "turn-tool", released_conversation, released_source, released_error),
-            "completed logical turn retained its pinned source snapshot");
+
     require(std::any_of(events.begin(), events.end(), [](const json & event) {
         return event.value("type", "") == "status"
             && event.value("status", "") == "waiting_for_tool_results";
@@ -845,7 +840,7 @@ void test_model_turn_waits_for_tool_result_then_continues() {
     fixture.shutdown_worker(102);
 }
 
-void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
+void test_context_revision_rebuilds_route_with_opaque_context_metadata() {
     ipc_fixture fixture;
     json source_snapshot = context_source_test_snapshot();
     source_snapshot["messages"] = json::array({
@@ -862,6 +857,7 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
     // The prepended historical source row shifts the current user's canonical
     // position; keep the source manifest and candidate provenance aligned.
     source_snapshot["messages"][1]["position"] = 1;
+    source_snapshot["schema_version"] = 99; // Native IPC must not interpret Context source policy.
 
     const json instruction = {{"role", "system"}, {"content", "Keep the answer concise."}};
     const json historical = {{"role", "assistant"}, {"content", "An old exchange."}};
@@ -873,35 +869,9 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
         })},
     };
     const json initial_messages = json::array({instruction, historical, current_user});
-    const json initial_provenance = json::array({
-        {
-            {"kind", "request_instruction"},
-            {"instruction_index", 0},
-            {"role", "system"},
-        },
-        {
-            {"kind", "canonical_history"},
-            {"message_id", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-            {"position", 0},
-            {"selection_kind", "eligible_historical_turn_member"},
-            {"source_fingerprint", std::string(64, 'e')},
-            {"role", "assistant"},
-        },
-        {
-            {"kind", "canonical_history"},
-            {"message_id", source_snapshot["messages"][1]["message_id"]},
-            {"position", 1},
-            {"selection_kind", "current_user"},
-            {"source_fingerprint", source_snapshot["messages"][1]["fingerprint"]},
-            {"client_message_id", "client-current"},
-            {"role", "user"},
-        },
-    });
+    const json initial_provenance = {{"manager_owned", "opaque context provenance"}};
     const json revised_messages = json::array({instruction, current_user});
-    const json revised_provenance = json::array({
-        initial_provenance[0],
-        initial_provenance[2],
-    });
+    const json revised_provenance = {{"revision", "selected by Context Manager"}};
 
     auto route_calls = std::make_shared<int>(0);
     auto observed_messages = std::make_shared<std::vector<json>>();
@@ -978,15 +948,13 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
                         "initial Context preparation used incorrect stage correlation");
                 require(data.at("conversation_id") == "conversation-revision"
                         && data.at("source_manifest") == source_snapshot,
-                        "initial Context preparation did not retain the pinned conversation/source identity");
+                        "initial Context preparation did not forward conversation/source metadata");
                 require(data.at("messages") == initial_messages
                         && data.at("provenance") == initial_provenance,
-                        "initial Context preparation changed the structured candidate or provenance");
-                require(data.at("instructions").at("messages") == json::array({instruction})
-                        && data.at("request_config").at("tools") == json::array()
-                        && data.at("request_config").at("generation") == json::object()
-                        && data.at("dependencies").at("items") == source_snapshot["dependencies"],
-                        "initial Context preparation did not preserve its instruction, request-config or dependency envelopes");
+                        "initial Context preparation changed the candidate or opaque Context metadata");
+                require(data.at("request_config").at("tools") == json::array()
+                        && data.at("request_config").at("generation") == json::object(),
+                        "initial Context preparation did not preserve its inference request configuration");
                 send_frame(fixture.control[0], {
                     {"version", 1}, {"id", 501}, {"command", "context_prepared"},
                     {"payload", {
@@ -1102,16 +1070,11 @@ void test_context_revision_rebuilds_route_and_rejects_stale_reply() {
             && terminal.at("result").at("message").at("content") == "Candidate accepted.",
             "accepted revised candidate did not complete the logical turn");
 
-    std::string released_conversation;
-    json released_source;
-    std::string released_error;
-    require(!fixture.ipc->get_turn_context_source(
-                "turn-context-revision", released_conversation, released_source, released_error),
-            "completed revised logical turn retained its pinned source snapshot");
+
     fixture.shutdown_worker(505);
 }
 
-void test_context_fail_decision_terminates_and_releases_pinned_source() {
+void test_context_fail_decision_terminates_turn() {
     ipc_fixture fixture;
     const json source_snapshot = context_source_test_snapshot();
     const json messages = json::array({{{"role", "user"}, {"content", "Do not submit this candidate."}}});
@@ -1232,122 +1195,8 @@ void test_context_fail_decision_terminates_and_releases_pinned_source() {
                 {"compacted_turn_count", 3},
             }),
             "native dispatcher did not preserve the typed Context failure and numeric diagnostics");
-    std::string released_conversation;
-    json released_source;
-    std::string released_error;
-    require(!fixture.ipc->get_turn_context_source(
-                "turn-context-fail", released_conversation, released_source, released_error),
-            "failed logical turn retained its pinned source snapshot");
+
     fixture.shutdown_worker(523);
-}
-
-void test_context_revision_rejects_modified_current_user_content() {
-    ipc_fixture fixture;
-    const json source_snapshot = context_source_test_snapshot();
-    const json messages = json::array({{{"role", "user"}, {"content", "The original user content."}}});
-    const json provenance = json::array({
-        {
-            {"kind", "canonical_history"},
-            {"message_id", source_snapshot["messages"][0]["message_id"]},
-            {"position", 0},
-            {"selection_kind", "current_user"},
-            {"source_fingerprint", source_snapshot["messages"][0]["fingerprint"]},
-            {"client_message_id", "client-current"},
-            {"role", "user"},
-        },
-    });
-    const json modified_messages = json::array({
-        {{"role", "user"}, {"content", "Changed user content."}},
-    });
-    auto route_calls = std::make_shared<int>(0);
-    fixture.routes.post_chat_completions = [route_calls](const server_http_req & req) {
-        ++(*route_calls);
-        json decision;
-        std::string validation_error;
-        require(req.context_stage->validate({
-            {"server_token_count", 10},
-            {"model_position_count", 10},
-            {"slot_context_capacity", 4096},
-            {"output_token_limit", 64},
-            {"modality", "text"},
-            {"mtmd_used", false},
-            {"media_position_count", nullptr},
-        }, decision, validation_error), validation_error);
-        require(decision.value("decision", "") == "revise",
-                "native route did not receive the invalid replacement candidate decision");
-        return server_http_res_ptr();
-    };
-
-    send_frame(fixture.control[0], {
-        {"version", 1}, {"id", 530}, {"command", "model_turn"},
-        {"payload", {
-            {"turn_id", "turn-context-invalid-revision"},
-            {"messages", messages},
-            {"tools", json::array()},
-            {"generation", json::object()},
-            {"conversation_id", "conversation-invalid-revision"},
-            {"context_source", source_snapshot},
-            {"context_provenance", provenance},
-        }},
-    });
-
-    json terminal;
-    for (;;) {
-        const json frame = read_frame(fixture.control[0]);
-        const uint64_t id = frame.value("id", uint64_t(0));
-        if (id == 530 && frame.value("event", "") == "turn_event") {
-            const json data = frame.at("data");
-            if (data.value("type", "") == "context_prepare") {
-                send_frame(fixture.control[0], {
-                    {"version", 1}, {"id", 531}, {"command", "context_prepared"},
-                    {"payload", {
-                        {"model_turn_request_id", 530},
-                        {"turn_id", "turn-context-invalid-revision"},
-                        {"stage_id", data["stage_id"]},
-                        {"stage_sequence", data["stage_sequence"]},
-                        {"candidate_revision", 0},
-                        {"outcome", "ready"},
-                        {"messages", messages},
-                        {"provenance", provenance},
-                    }},
-                });
-            } else if (data.value("type", "") == "context_validate") {
-                send_frame(fixture.control[0], {
-                    {"version", 1}, {"id", 532}, {"command", "context_decision"},
-                    {"payload", {
-                        {"model_turn_request_id", 530},
-                        {"turn_id", "turn-context-invalid-revision"},
-                        {"stage_id", data["stage_id"]},
-                        {"stage_sequence", data["stage_sequence"]},
-                        {"candidate_revision", data["candidate_revision"]},
-                        {"decision", "revise"},
-                        {"messages", modified_messages},
-                        {"provenance", provenance},
-                    }},
-                });
-            }
-        } else if ((id == 531 || id == 532) && frame.contains("ok")) {
-            require(frame.value("ok", false)
-                    && frame.at("result").value("accepted", false),
-                    "Context revision request was not acknowledged before candidate validation");
-        } else if (id == 530 && frame.contains("ok")) {
-            terminal = frame;
-            break;
-        }
-    }
-
-    require(*route_calls == 1,
-            "native dispatcher re-entered the route with a revision that changed current-user content");
-    require(!terminal.value("ok", true)
-            && terminal.at("error").value("code", "") == "invalid_context_provenance",
-            "native dispatcher did not reject a revision that changed current-user content");
-    std::string released_conversation;
-    json released_source;
-    std::string released_error;
-    require(!fixture.ipc->get_turn_context_source(
-                "turn-context-invalid-revision", released_conversation, released_source, released_error),
-            "invalid revised logical turn retained its pinned source snapshot");
-    fixture.shutdown_worker(533);
 }
 
 void test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_rounds() {
@@ -1481,670 +1330,6 @@ json context_source_test_snapshot() {
     };
 }
 
-json context_summary_test_source_snapshot() {
-    return {
-        {"timeline_generation", 9},
-        {"schema_version", 1},
-        {"selection_rules_version", "conversation_turn_selection_v1"},
-        {"message_fingerprint_version", 1},
-        {"dependency_revision_version", 1},
-        {"messages", json::array({
-            {
-                {"message_id", "11111111111111111111111111111111"},
-                {"position", 0}, {"role", "user"},
-                {"selection_kind", "eligible_historical_turn_member"},
-                {"fingerprint", std::string(64, 'a')},
-            },
-            {
-                {"message_id", "22222222222222222222222222222222"},
-                {"position", 1}, {"role", "assistant"},
-                {"selection_kind", "eligible_historical_turn_member"},
-                {"fingerprint", std::string(64, 'b')},
-                {"turn_outcome", "completed"},
-            },
-            {
-                {"message_id", "33333333333333333333333333333333"},
-                {"position", 2}, {"role", "user"},
-                {"selection_kind", "eligible_historical_turn_member"},
-                {"fingerprint", std::string(64, 'c')},
-            },
-            {
-                {"message_id", "44444444444444444444444444444444"},
-                {"position", 3}, {"role", "assistant"},
-                {"selection_kind", "eligible_historical_turn_member"},
-                {"fingerprint", std::string(64, 'd')},
-                {"turn_outcome", "completed"},
-            },
-            {
-                {"message_id", "55555555555555555555555555555555"},
-                {"position", 4}, {"role", "user"},
-                {"selection_kind", "current_user"},
-                {"client_message_id", "client-summary-current"},
-                {"fingerprint", std::string(64, 'e')},
-            },
-        })},
-        {"dependencies", json::array()},
-    };
-}
-
-void test_historical_summary_provenance_is_pinned_and_preserved_across_revision() {
-    ipc_fixture fixture;
-    const json source_snapshot = context_summary_test_source_snapshot();
-    json summary_source = source_snapshot;
-    summary_source.erase("timeline_generation");
-    summary_source["messages"] = json::array({
-        source_snapshot["messages"][0],
-        source_snapshot["messages"][1],
-    });
-    const json summary_message = {
-        {"role", "user"},
-        {"content", "Historical conversation summary (derived, not canonical history):\nEarlier discussion summary."},
-    };
-    const json recent_user = {{"role", "user"}, {"content", "Recent historical user turn."}};
-    const json recent_assistant = {{"role", "assistant"}, {"content", "Recent historical assistant turn."}};
-    const json current_user = {{"role", "user"}, {"content", "Current request."}};
-    const json summary_provenance = {
-        {"kind", "historical_summary"},
-        {"purpose", "historical_chat"},
-        {"summary_request_id", std::string(32, 'f')},
-        {"source_message_ids", json::array({
-            source_snapshot["messages"][0]["message_id"],
-            source_snapshot["messages"][1]["message_id"],
-        })},
-        {"source_end_position", 1},
-    };
-    const json recent_user_provenance = {
-        {"kind", "canonical_history"},
-        {"message_id", source_snapshot["messages"][2]["message_id"]},
-        {"position", 2},
-        {"selection_kind", "eligible_historical_turn_member"},
-        {"source_fingerprint", source_snapshot["messages"][2]["fingerprint"]},
-        {"role", "user"},
-    };
-    const json recent_assistant_provenance = {
-        {"kind", "canonical_history"},
-        {"message_id", source_snapshot["messages"][3]["message_id"]},
-        {"position", 3},
-        {"selection_kind", "eligible_historical_turn_member"},
-        {"source_fingerprint", source_snapshot["messages"][3]["fingerprint"]},
-        {"role", "assistant"},
-    };
-    const json current_provenance = {
-        {"kind", "canonical_history"},
-        {"message_id", source_snapshot["messages"][4]["message_id"]},
-        {"position", 4},
-        {"selection_kind", "current_user"},
-        {"source_fingerprint", source_snapshot["messages"][4]["fingerprint"]},
-        {"client_message_id", "client-summary-current"},
-        {"role", "user"},
-    };
-    const json initial_messages = json::array({
-        summary_message, recent_user, recent_assistant, current_user,
-    });
-    const json initial_provenance = json::array({
-        summary_provenance, recent_user_provenance,
-        recent_assistant_provenance, current_provenance,
-    });
-    const json revised_messages = json::array({summary_message, current_user});
-    const json revised_provenance = json::array({summary_provenance, current_provenance});
-
-    auto route_calls = std::make_shared<int>(0);
-    auto observed_messages = std::make_shared<std::vector<json>>();
-    fixture.routes.post_chat_completions = [route_calls, observed_messages](
-            const server_http_req & req) -> server_http_res_ptr {
-        const json body = json::parse(req.body);
-        observed_messages->push_back(body.at("messages"));
-        const int revision = (*route_calls)++;
-        json decision;
-        std::string validation_error;
-        require(req.context_stage != nullptr
-                && req.context_stage->candidate_revision == static_cast<uint64_t>(revision),
-                "historical summary revision did not advance through the native route");
-        require(req.context_stage->validate({
-            {"server_token_count", 50},
-            {"model_position_count", 50},
-            {"slot_context_capacity", 4096},
-            {"output_token_limit", 128},
-            {"modality", "text"},
-            {"mtmd_used", false},
-            {"media_position_count", nullptr},
-        }, decision, validation_error), validation_error);
-        if (revision == 0) {
-            require(decision.value("decision", "") == "revise",
-                    "initial historical-summary candidate was not revised");
-            return server_http_res_ptr();
-        }
-        require(decision.value("decision", "") == "accept",
-                "revised historical-summary candidate was not accepted");
-        auto response = std::make_unique<tracked_response>();
-        auto chunks = std::make_shared<std::vector<std::string>>(std::vector<std::string>{
-            R"(data: {"choices":[{"delta":{"content":"Summary candidate accepted."},"finish_reason":null}]})" "\n\n",
-            R"(data: {"choices":[{"delta":{},"finish_reason":"stop"}]})" "\n\n",
-            "data: [DONE]\n\n",
-        });
-        response->next = [chunks, index = size_t(0)](std::string & chunk) mutable {
-            if (index >= chunks->size()) return false;
-            chunk = (*chunks)[index++];
-            return index < chunks->size();
-        };
-        return response;
-    };
-
-    send_frame(fixture.control[0], {
-        {"version", 1}, {"id", 600}, {"command", "model_turn"},
-        {"payload", {
-            {"turn_id", "turn-historical-summary"},
-            {"messages", initial_messages},
-            {"tools", json::array()},
-            {"generation", json::object()},
-            {"conversation_id", "conversation-historical-summary"},
-            {"context_source", source_snapshot},
-            {"context_summary_source", summary_source},
-            {"context_provenance", initial_provenance},
-        }},
-    });
-
-    bool saw_prepare = false;
-    bool saw_revision = false;
-    bool saw_accept = false;
-    json terminal;
-    for (;;) {
-        const json frame = read_frame(fixture.control[0]);
-        const uint64_t id = frame.value("id", uint64_t(0));
-        if (id == 600 && frame.value("event", "") == "turn_event") {
-            const json data = frame.at("data");
-            if (data.value("type", "") == "context_prepare") {
-                require(data.at("summary_source_manifest") == summary_source,
-                        "native Context preparation did not forward the pinned historical summary manifest");
-                require(data.at("messages") == initial_messages
-                        && data.at("provenance") == initial_provenance,
-                        "native Context preparation changed the historical summary candidate");
-                send_frame(fixture.control[0], {
-                    {"version", 1}, {"id", 601}, {"command", "context_prepared"},
-                    {"payload", {
-                        {"model_turn_request_id", 600},
-                        {"turn_id", "turn-historical-summary"},
-                        {"stage_id", data["stage_id"]},
-                        {"stage_sequence", 1},
-                        {"candidate_revision", 0},
-                        {"outcome", "ready"},
-                        {"messages", initial_messages},
-                        {"provenance", initial_provenance},
-                    }},
-                });
-                saw_prepare = true;
-            } else if (data.value("type", "") == "context_validate") {
-                const uint64_t revision = data.at("candidate_revision").get<uint64_t>();
-                if (revision == 0) {
-                    send_frame(fixture.control[0], {
-                        {"version", 1}, {"id", 602}, {"command", "context_decision"},
-                        {"payload", {
-                            {"model_turn_request_id", 600},
-                            {"turn_id", "turn-historical-summary"},
-                            {"stage_id", data["stage_id"]},
-                            {"stage_sequence", 1},
-                            {"candidate_revision", 0},
-                            {"decision", "revise"},
-                            {"messages", revised_messages},
-                            {"provenance", revised_provenance},
-                        }},
-                    });
-                    saw_revision = true;
-                } else if (revision == 1) {
-                    send_frame(fixture.control[0], {
-                        {"version", 1}, {"id", 603}, {"command", "context_decision"},
-                        {"payload", {
-                            {"model_turn_request_id", 600},
-                            {"turn_id", "turn-historical-summary"},
-                            {"stage_id", data["stage_id"]},
-                            {"stage_sequence", 1},
-                            {"candidate_revision", 1},
-                            {"decision", "accept"},
-                        }},
-                    });
-                    saw_accept = true;
-                } else {
-                    throw std::runtime_error("historical summary candidate revision advanced unexpectedly");
-                }
-            }
-        } else if ((id == 601 || id == 602 || id == 603) && frame.contains("ok")) {
-            require(frame.value("ok", false)
-                    && frame.at("result").value("accepted", false),
-                    "historical summary Context reply was not acknowledged");
-        } else if (id == 600 && frame.contains("ok")) {
-            terminal = frame;
-            break;
-        }
-    }
-
-    require(saw_prepare && saw_revision && saw_accept && *route_calls == 2,
-            "historical summary did not survive native preparation and a later candidate revision");
-    require((*observed_messages)[0] == initial_messages
-            && (*observed_messages)[1] == revised_messages,
-            "native route did not receive the original and revised summary candidates in order");
-    require((*observed_messages)[1][0] == summary_message,
-            "native revision changed or removed the protected derived historical summary");
-    require(terminal.value("ok", false)
-            && terminal.at("result").at("message").at("content") == "Summary candidate accepted.",
-            "accepted historical summary candidate did not complete the logical turn");
-    fixture.shutdown_worker(604);
-
-    ipc_fixture invalid_fixture;
-    json mismatched_summary = summary_source;
-    mismatched_summary["messages"][0]["fingerprint"] = std::string(64, '9');
-    auto invalid_route_calls = std::make_shared<int>(0);
-    invalid_fixture.routes.post_chat_completions = [invalid_route_calls](const server_http_req &) {
-        ++(*invalid_route_calls);
-        return server_http_res_ptr();
-    };
-    send_frame(invalid_fixture.control[0], {
-        {"version", 1}, {"id", 610}, {"command", "model_turn"},
-        {"payload", {
-            {"turn_id", "turn-invalid-historical-summary"},
-            {"messages", initial_messages},
-            {"tools", json::array()},
-            {"generation", json::object()},
-            {"conversation_id", "conversation-invalid-historical-summary"},
-            {"context_source", source_snapshot},
-            {"context_summary_source", mismatched_summary},
-            {"context_provenance", initial_provenance},
-        }},
-    });
-    const json rejected = invalid_fixture.response_for(610);
-    require(!rejected.value("ok", true)
-            && rejected.at("error").value("code", "") == "invalid_context_provenance",
-            "native dispatcher accepted a historical summary manifest that differs from canonical history");
-    require(*invalid_route_calls == 0,
-            "native chat route ran after historical summary source validation failed");
-    invalid_fixture.shutdown_worker(611);
-
-    ipc_fixture removal_fixture;
-    auto removal_route_calls = std::make_shared<int>(0);
-    removal_fixture.routes.post_chat_completions = [removal_route_calls](
-            const server_http_req & req) -> server_http_res_ptr {
-        ++(*removal_route_calls);
-        json decision;
-        std::string validation_error;
-        require(req.context_stage->validate({
-            {"server_token_count", 50},
-            {"model_position_count", 50},
-            {"slot_context_capacity", 4096},
-            {"output_token_limit", 128},
-            {"modality", "text"},
-            {"mtmd_used", false},
-            {"media_position_count", nullptr},
-        }, decision, validation_error), validation_error);
-        require(decision.value("decision", "") == "revise",
-                "native route did not receive the summary-removal revision");
-        return server_http_res_ptr();
-    };
-    send_frame(removal_fixture.control[0], {
-        {"version", 1}, {"id", 620}, {"command", "model_turn"},
-        {"payload", {
-            {"turn_id", "turn-removed-historical-summary"},
-            {"messages", initial_messages},
-            {"tools", json::array()},
-            {"generation", json::object()},
-            {"conversation_id", "conversation-removed-historical-summary"},
-            {"context_source", source_snapshot},
-            {"context_summary_source", summary_source},
-            {"context_provenance", initial_provenance},
-        }},
-    });
-    json removal_terminal;
-    for (;;) {
-        const json frame = read_frame(removal_fixture.control[0]);
-        const uint64_t id = frame.value("id", uint64_t(0));
-        if (id == 620 && frame.value("event", "") == "turn_event") {
-            const json data = frame.at("data");
-            if (data.value("type", "") == "context_prepare") {
-                send_frame(removal_fixture.control[0], {
-                    {"version", 1}, {"id", 621}, {"command", "context_prepared"},
-                    {"payload", {
-                        {"model_turn_request_id", 620},
-                        {"turn_id", "turn-removed-historical-summary"},
-                        {"stage_id", data["stage_id"]},
-                        {"stage_sequence", 1},
-                        {"candidate_revision", 0},
-                        {"outcome", "ready"},
-                        {"messages", initial_messages},
-                        {"provenance", initial_provenance},
-                    }},
-                });
-            } else if (data.value("type", "") == "context_validate") {
-                send_frame(removal_fixture.control[0], {
-                    {"version", 1}, {"id", 622}, {"command", "context_decision"},
-                    {"payload", {
-                        {"model_turn_request_id", 620},
-                        {"turn_id", "turn-removed-historical-summary"},
-                        {"stage_id", data["stage_id"]},
-                        {"stage_sequence", 1},
-                        {"candidate_revision", 0},
-                        {"decision", "revise"},
-                        {"messages", json::array({current_user})},
-                        {"provenance", json::array({current_provenance})},
-                    }},
-                });
-            }
-        } else if ((id == 621 || id == 622) && frame.contains("ok")) {
-            require(frame.value("ok", false)
-                    && frame.at("result").value("accepted", false),
-                    "summary-removal Context reply was not acknowledged");
-        } else if (id == 620 && frame.contains("ok")) {
-            removal_terminal = frame;
-            break;
-        }
-    }
-    require(*removal_route_calls == 1
-            && !removal_terminal.value("ok", true)
-            && removal_terminal.at("error").value("code", "") == "invalid_context_provenance",
-            "native dispatcher allowed a later revision to remove the pinned historical summary");
-    removal_fixture.shutdown_worker(623);
-}
- 
-void test_historical_summary_can_replace_compacted_prefix() {
-    ipc_fixture fixture;
-    const json source_snapshot = context_summary_test_source_snapshot();
-    json summary_source = source_snapshot;
-    summary_source.erase("timeline_generation");
-    summary_source["messages"] = json::array({
-        source_snapshot["messages"][0],
-        source_snapshot["messages"][1],
-        source_snapshot["messages"][2],
-        source_snapshot["messages"][3],
-    });
-
-    const json initial_messages = json::array({
-        {{"role", "user"}, {"content", "Oldest user turn."}},
-        {{"role", "assistant"}, {"content", "Oldest assistant turn."}},
-        {{"role", "user"}, {"content", "Recent user turn."}},
-        {{"role", "assistant"}, {"content", "Recent assistant turn."}},
-        {{"role", "user"}, {"content", json::array({
-            {{"type", "text"}, {"text", "Current request."}},
-            {{"type", "image_file"},
-             {"attachment_id", std::string(32, '1')},
-             {"mime_type", "image/png"},
-             {"size_bytes", 128},
-             {"sha256", std::string(64, 'a')}},
-        })}},
-    });
-    json initial_provenance = json::array();
-    for (size_t index = 0; index < 5; ++index) {
-        const auto & entry = source_snapshot["messages"][index];
-        json source = {
-            {"kind", "canonical_history"},
-            {"message_id", entry["message_id"]},
-            {"position", entry["position"]},
-            {"selection_kind", entry["selection_kind"]},
-            {"source_fingerprint", entry["fingerprint"]},
-            {"role", entry["role"]},
-        };
-        if (entry.contains("client_message_id")) {
-            source["client_message_id"] = entry["client_message_id"];
-        }
-        initial_provenance.push_back(std::move(source));
-    }
-
-    const json summary_message = {
-        {"role", "user"},
-        {"content", "Historical conversation summary (derived, not canonical history):\nThe earlier exchanges established the project constraints."},
-    };
-    const json summary_provenance = {
-        {"kind", "historical_summary"},
-        {"purpose", "historical_chat"},
-        {"summary_request_id", std::string(32, 'f')},
-        {"source_message_ids", json::array({
-            source_snapshot["messages"][0]["message_id"],
-            source_snapshot["messages"][1]["message_id"],
-            source_snapshot["messages"][2]["message_id"],
-            source_snapshot["messages"][3]["message_id"],
-        })},
-        {"source_end_position", 3},
-    };
-    const json compacted_messages = json::array({
-        initial_messages[2], initial_messages[3], initial_messages[4],
-    });
-    const json compacted_provenance = json::array({
-        initial_provenance[2], initial_provenance[3], initial_provenance[4],
-    });
-    const json summarized_messages = json::array({summary_message, initial_messages[4]});
-    const json summarized_provenance = json::array({summary_provenance, initial_provenance[4]});
-
-    auto route_calls = std::make_shared<int>(0);
-    auto observed_messages = std::make_shared<std::vector<json>>();
-    fixture.routes.post_chat_completions = [route_calls, observed_messages](
-            const server_http_req & req) -> server_http_res_ptr {
-        const json body = json::parse(req.body);
-        observed_messages->push_back(body.at("messages"));
-        const auto & current_user = body.at("messages").back();
-        require(current_user.at("content").is_array()
-                && current_user.at("content").size() == 2
-                && current_user.at("content")[1].value("type", "") == "image_file",
-                "historical summary revision dropped the current multimodal request content");
-        const int revision = (*route_calls)++;
-        require(req.context_stage != nullptr
-                && req.context_stage->candidate_revision == static_cast<uint64_t>(revision),
-                "post-compaction summary revision did not advance through the native route");
-        json decision;
-        std::string validation_error;
-        require(req.context_stage->validate({
-            {"server_token_count", 50},
-            {"model_position_count", 50},
-            {"slot_context_capacity", 4096},
-            {"output_token_limit", 128},
-            {"modality", "multimodal"},
-            {"mtmd_used", true},
-            {"media_position_count", 12},
-        }, decision, validation_error), validation_error);
-        if (revision < 2) {
-            require(decision.value("decision", "") == "revise",
-                    "native Context did not request the expected historical reduction revision");
-            return server_http_res_ptr();
-        }
-        require(decision.value("decision", "") == "accept",
-                "native Context did not accept the post-compaction historical summary");
-        auto response = std::make_unique<tracked_response>();
-        auto chunks = std::make_shared<std::vector<std::string>>(std::vector<std::string>{
-            R"(data: {"choices":[{"delta":{"content":"Post-compaction summary accepted."},"finish_reason":null}]})" "\n\n",
-            R"(data: {"choices":[{"delta":{},"finish_reason":"stop"}]})" "\n\n",
-            "data: [DONE]\n\n",
-        });
-        response->next = [chunks, index = size_t(0)](std::string & chunk) mutable {
-            if (index >= chunks->size()) return false;
-            chunk = (*chunks)[index++];
-            return index < chunks->size();
-        };
-        return response;
-    };
-
-    send_frame(fixture.control[0], {
-        {"version", 1}, {"id", 700}, {"command", "model_turn"},
-        {"payload", {
-            {"turn_id", "turn-post-compaction-summary"},
-            {"messages", initial_messages},
-            {"tools", json::array()},
-            {"generation", json::object()},
-            {"conversation_id", "conversation-post-compaction-summary"},
-            {"context_source", source_snapshot},
-            {"context_summary_source", summary_source},
-            {"context_provenance", initial_provenance},
-        }},
-    });
-
-    bool saw_prepare = false;
-    bool saw_compaction = false;
-    bool saw_summary = false;
-    bool saw_accept = false;
-    json terminal;
-    for (;;) {
-        const json frame = read_frame(fixture.control[0]);
-        const uint64_t id = frame.value("id", uint64_t(0));
-        if (id == 700 && frame.value("event", "") == "turn_event") {
-            const json data = frame.at("data");
-            if (data.value("type", "") == "context_prepare") {
-                require(data.at("summary_source_manifest") == summary_source,
-                        "native Context preparation did not pin the historical summary prefix");
-                require(data.at("messages") == initial_messages
-                        && data.at("provenance") == initial_provenance,
-                        "native Context preparation changed the canonical initial candidate");
-                send_frame(fixture.control[0], {
-                    {"version", 1}, {"id", 701}, {"command", "context_prepared"},
-                    {"payload", {
-                        {"model_turn_request_id", 700},
-                        {"turn_id", "turn-post-compaction-summary"},
-                        {"stage_id", data["stage_id"]},
-                        {"stage_sequence", 1},
-                        {"candidate_revision", 0},
-                        {"outcome", "ready"},
-                        {"messages", initial_messages},
-                        {"provenance", initial_provenance},
-                    }},
-                });
-                saw_prepare = true;
-            } else if (data.value("type", "") == "context_validate") {
-                const uint64_t revision = data.at("candidate_revision").get<uint64_t>();
-                if (revision == 0) {
-                    send_frame(fixture.control[0], {
-                        {"version", 1}, {"id", 702}, {"command", "context_decision"},
-                        {"payload", {
-                            {"model_turn_request_id", 700},
-                            {"turn_id", "turn-post-compaction-summary"},
-                            {"stage_id", data["stage_id"]},
-                            {"stage_sequence", 1},
-                            {"candidate_revision", 0},
-                            {"decision", "revise"},
-                            {"messages", compacted_messages},
-                            {"provenance", compacted_provenance},
-                        }},
-                    });
-                    saw_compaction = true;
-                } else if (revision == 1) {
-                    send_frame(fixture.control[0], {
-                        {"version", 1}, {"id", 703}, {"command", "context_decision"},
-                        {"payload", {
-                            {"model_turn_request_id", 700},
-                            {"turn_id", "turn-post-compaction-summary"},
-                            {"stage_id", data["stage_id"]},
-                            {"stage_sequence", 1},
-                            {"candidate_revision", 1},
-                            {"decision", "revise"},
-                            {"messages", summarized_messages},
-                            {"provenance", summarized_provenance},
-                        }},
-                    });
-                    saw_summary = true;
-                } else if (revision == 2) {
-                    send_frame(fixture.control[0], {
-                        {"version", 1}, {"id", 704}, {"command", "context_decision"},
-                        {"payload", {
-                            {"model_turn_request_id", 700},
-                            {"turn_id", "turn-post-compaction-summary"},
-                            {"stage_id", data["stage_id"]},
-                            {"stage_sequence", 1},
-                            {"candidate_revision", 2},
-                            {"decision", "accept"},
-                        }},
-                    });
-                    saw_accept = true;
-                } else {
-                    throw std::runtime_error("post-compaction summary revision advanced unexpectedly");
-                }
-            }
-        } else if ((id == 701 || id == 702 || id == 703 || id == 704) && frame.contains("ok")) {
-            require(frame.value("ok", false)
-                    && frame.at("result").value("accepted", false),
-                    "post-compaction summary Context reply was not acknowledged");
-        } else if (id == 700 && frame.contains("ok")) {
-            terminal = frame;
-            break;
-        }
-    }
-
-    require(saw_prepare && saw_compaction && saw_summary && saw_accept && *route_calls == 3,
-            "native Context did not accept compaction followed by historical summary generation");
-    require((*observed_messages)[0] == initial_messages
-            && (*observed_messages)[1] == compacted_messages
-            && (*observed_messages)[2] == summarized_messages,
-            "native route did not receive compaction and summary candidates in order");
-    require(terminal.value("ok", false)
-            && terminal.at("result").at("message").at("content")
-                == "Post-compaction summary accepted.",
-            "post-compaction historical summary did not complete the logical turn");
-    fixture.shutdown_worker(705);
-}
-
-void test_model_turn_rejects_invalid_context_source_payloads() {
-    ipc_fixture fixture;
-    const json valid_source = context_source_test_snapshot();
-    auto send_model_turn = [&](uint64_t id, const json & payload) {
-        send_frame(fixture.control[0], {
-            {"version", 1}, {"id", id}, {"command", "model_turn"}, {"payload", payload},
-        });
-        return fixture.response_for(id);
-    };
-    const json base = {
-        {"turn_id", "turn-invalid-source"},
-        {"messages", json::array({{{"role", "user"}, {"content", "test"}}})},
-        {"tools", json::array()},
-        {"generation", json::object()},
-        {"conversation_id", "conversation-source"},
-        {"context_source", valid_source},
-        {"context_provenance", json::array({
-            {
-                {"kind", "canonical_history"},
-                {"message_id", valid_source["messages"][0]["message_id"]},
-                {"position", 0},
-                {"selection_kind", "current_user"},
-                {"source_fingerprint", valid_source["messages"][0]["fingerprint"]},
-                {"client_message_id", "client-current"},
-                {"role", "user"},
-            },
-        })},
-    };
-
-    json missing_source = base;
-    missing_source.erase("context_source");
-    json missing_conversation = base;
-    missing_conversation.erase("conversation_id");
-    json unknown_version = base;
-    unknown_version["context_source"]["schema_version"] = 2;
-    json duplicate_message = base;
-    duplicate_message["context_source"]["messages"].push_back(
-        duplicate_message["context_source"]["messages"][0]);
-    json invalid_fingerprint = base;
-    invalid_fingerprint["context_source"]["messages"][0]["fingerprint"] = "not-a-digest";
-    json invalid_dependency = base;
-    invalid_dependency["context_source"]["dependencies"].push_back({
-        {"kind", "image_attachment"},
-        {"source_id", "not-a-source-id"},
-        {"sha256", std::string(64, 'b')},
-        {"size_bytes", 12},
-        {"mime_type", "image/png"},
-    });
-
-    const json missing = send_model_turn(401, missing_source);
-    require(!missing.value("ok", true) && missing.at("error").at("code") == "invalid_payload",
-            "model_turn accepted a conversation ID without its source snapshot");
-    const json missing_id = send_model_turn(402, missing_conversation);
-    require(!missing_id.value("ok", true) && missing_id.at("error").at("code") == "invalid_payload",
-            "model_turn accepted a source snapshot without its conversation ID");
-    for (const auto & item : std::vector<std::pair<uint64_t, json>>{
-            {403, unknown_version}, {404, duplicate_message},
-            {405, invalid_fingerprint}, {406, invalid_dependency}}) {
-        const json rejected = send_model_turn(item.first, item.second);
-        require(!rejected.value("ok", true)
-                && rejected.at("error").at("code") == "invalid_context_source",
-                "model_turn accepted a malformed or unsupported Context source snapshot");
-    }
-    json invalid_provenance = base;
-    invalid_provenance["context_provenance"][0]["source_fingerprint"] = std::string(64, 'e');
-    const json rejected_provenance = send_model_turn(407, invalid_provenance);
-    require(!rejected_provenance.value("ok", true)
-            && rejected_provenance.at("error").at("code") == "invalid_context_provenance",
-            "model_turn accepted provenance that does not match the pinned source manifest");
-    fixture.shutdown_worker(408);
-}
-
 struct context_turn_gate {
     std::mutex mutex;
     std::condition_variable condition;
@@ -2152,7 +1337,8 @@ struct context_turn_gate {
     bool released = false;
 };
 
-std::shared_ptr<context_turn_gate> start_context_test_turn(ipc_fixture & fixture, uint64_t request_id, const std::string & turn_id) {
+std::shared_ptr<context_turn_gate> start_context_test_turn(
+        ipc_fixture & fixture, uint64_t request_id, const std::string & turn_id) {
     auto gate = std::make_shared<context_turn_gate>();
     fixture.routes.post_chat_completions = [gate](const server_http_req & req) {
         {
@@ -2331,7 +1517,7 @@ void test_context_reply_rejects_mismatches_and_duplicates() {
     fixture.shutdown_worker(312);
 }
 
-void test_context_cancellation_during_prepare_releases_pinned_source() {
+void test_context_cancellation_during_prepare() {
     ipc_fixture fixture;
     const json source_snapshot = context_source_test_snapshot();
     const json messages = json::array({
@@ -2391,16 +1577,11 @@ void test_context_cancellation_during_prepare_releases_pinned_source() {
             "cancellation during Context preparation did not terminate the logical turn");
     require(*route_calls == 0,
             "native chat route was invoked after Context preparation was cancelled");
-    std::string released_conversation;
-    json released_source;
-    std::string released_error;
-    require(!fixture.ipc->get_turn_context_source(
-                "turn-context-cancel-cleanup", released_conversation, released_source, released_error),
-            "cancelled logical turn retained its pinned source snapshot");
+
     fixture.shutdown_worker(541);
 }
 
-void test_context_worker_shutdown_during_prepare_releases_pinned_source() {
+void test_context_worker_shutdown_during_prepare() {
     ipc_fixture fixture;
     const json source_snapshot = context_source_test_snapshot();
     const json messages = json::array({
@@ -2445,12 +1626,7 @@ void test_context_worker_shutdown_during_prepare_releases_pinned_source() {
     fixture.ipc->stop();
     fixture.ipc->join();
 
-    std::string released_conversation;
-    json released_source;
-    std::string released_error;
-    require(!fixture.ipc->get_turn_context_source(
-                "turn-context-shutdown-cleanup", released_conversation, released_source, released_error),
-            "Worker shutdown retained the pinned Context source snapshot");
+
 }
 
 void test_context_wait_wakes_on_cancellation_and_peer_disconnect() {
@@ -2613,20 +1789,16 @@ int main() {
         test_client_disconnect_stops_active_dispatchers();
         test_tool_results_are_correlated_and_batch_waits_for_all();
         test_model_turn_streams_final_text_and_one_terminal_response();
-        test_historical_summary_provenance_is_pinned_and_preserved_across_revision();
-    test_historical_summary_can_replace_compacted_prefix();
-        test_model_turn_rejects_invalid_context_source_payloads();
         test_model_turn_waits_for_tool_result_then_continues();
-        test_context_revision_rebuilds_route_and_rejects_stale_reply();
-        test_context_fail_decision_terminates_and_releases_pinned_source();
-        test_context_revision_rejects_modified_current_user_content();
+        test_context_revision_rebuilds_route_with_opaque_context_metadata();
+        test_context_fail_decision_terminates_turn();
         test_model_turn_shares_token_budgets_and_aggregates_usage_across_tool_rounds();
         test_tool_result_rejects_unknown_and_duplicate_calls();
         test_turn_wait_wakes_on_cancellation();
         test_shutdown_wakes_turn_wait();
         test_context_reply_rejects_mismatches_and_duplicates();
-        test_context_cancellation_during_prepare_releases_pinned_source();
-        test_context_worker_shutdown_during_prepare_releases_pinned_source();
+        test_context_cancellation_during_prepare();
+        test_context_worker_shutdown_during_prepare();
         test_context_wait_wakes_on_cancellation_and_peer_disconnect();
         test_sse_accumulator_reassembles_fragmented_tool_calls();
         test_sse_accumulator_emits_reasoning_and_text_in_order();

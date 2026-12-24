@@ -6290,6 +6290,12 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                 {"mtmd_used", mtmd_used},
                 {"media_position_count", nullptr},
             };
+            SRV_DBG("CONTEXT_TRACE phase=native_measurements request=%llu turn=%s stage=%s sequence=%llu revision=%llu measurements=%s\n",
+                    static_cast<unsigned long long>(req.context_stage->model_turn_request_id),
+                    req.context_stage->turn_id.c_str(), req.context_stage->stage_id.c_str(),
+                    static_cast<unsigned long long>(req.context_stage->stage_sequence),
+                    static_cast<unsigned long long>(req.context_stage->candidate_revision),
+                    measurements.dump().c_str());
 
             json decision;
             std::string validation_error;
@@ -6313,6 +6319,12 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             }
 
             const std::string outcome = decision.value("decision", std::string());
+            SRV_DBG("CONTEXT_TRACE phase=native_decision request=%llu turn=%s stage=%s sequence=%llu revision=%llu decision=%s\n",
+                    static_cast<unsigned long long>(req.context_stage->model_turn_request_id),
+                    req.context_stage->turn_id.c_str(), req.context_stage->stage_id.c_str(),
+                    static_cast<unsigned long long>(req.context_stage->stage_sequence),
+                    static_cast<unsigned long long>(req.context_stage->candidate_revision),
+                    outcome.c_str());
             if (outcome == "revise" || outcome == "fail") {
                 // The route has not submitted tasks. The managed dispatcher consumes
                 // the correlated decision and either rebuilds this stage or fails it.
