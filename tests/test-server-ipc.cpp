@@ -1718,7 +1718,10 @@ void test_historical_summary_provenance_is_pinned_and_preserved_across_revision(
     }
 
     require(saw_prepare && saw_revision && saw_accept && *route_calls == 2,
-            "historical summary did not survive native preparation and a later candidate revision");
+            "historical summary did not survive native preparation and a later candidate revision "
+            "(prepare=" + std::to_string(saw_prepare) + ", revision=" + std::to_string(saw_revision)
+            + ", accept=" + std::to_string(saw_accept) + ", route_calls="
+            + std::to_string(*route_calls) + ", terminal=" + terminal.dump() + ")");
     require((*observed_messages)[0] == initial_messages
             && (*observed_messages)[1] == revised_messages,
             "native route did not receive the original and revised summary candidates in order");
