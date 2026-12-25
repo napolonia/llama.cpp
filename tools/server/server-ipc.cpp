@@ -1613,7 +1613,17 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
 
     server_http_context::handler_t handler;
     std::string path;
-    if (command == "completion") {
+    if (command == "summary") {
+        if (payload.size() != 1 || !payload.contains("message")
+                || !valid_nonempty_string(payload["message"])) {
+            response = ipc_error("invalid_payload",
+                "Summary requires exactly one non-empty string field: message.");
+            response["id"] = request_id;
+            return true;
+        }
+        handler = routes.post_summary;
+        path = "/internal/summary";
+    } else if (command == "completion") {
         if (payload.contains("stream") && !payload["stream"].is_boolean()) {
             response = ipc_error("invalid_payload", "Completion 'stream' must be a boolean.");
             response["id"] = request_id;
@@ -1820,6 +1830,32 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             {"id", request_id},
             {"ok", false},
             {"error", {{"code", code}, {"message", message}, {"status", status}}},
+        };
+        return true;
+    }
+
+    if (command == "summary") {
+        if (!body_json.contains("choices") || !body_json["choices"].is_array()
+                || body_json["choices"].empty()
+                || !body_json["choices"][0].is_object()
+                || !body_json["choices"][0].contains("message")
+                || !body_json["choices"][0]["message"].is_object()
+                || !body_json["choices"][0]["message"].contains("content")
+                || !body_json["choices"][0]["message"]["content"].is_string()) {
+            response = ipc_error("invalid_summary_response",
+                "Summary inference returned no string message content.");
+            response["id"] = request_id;
+            return true;
+        }
+        response = {
+            {"version", IPC_PROTOCOL_VERSION},
+            {"id", request_id},
+            {"ok", true},
+            {"result", {
+                {"summary", {
+                    {"content", body_json["choices"][0]["message"]["content"]},
+                }},
+            }},
         };
         return true;
     }
