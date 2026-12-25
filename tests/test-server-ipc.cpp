@@ -1727,7 +1727,7 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
                 {"prompt_ms", 11.5}, {"prompt_per_second", 7.0},
                 {"predicted_ms", 123.4}, {"predicted_per_second", 2.5},
             }},
-            {"summary_metrics", {{"source_tokens", 100}, {"target_tokens", 99}}},
+            {"summary_metrics", {{"source_tokens", 100}, {"target_tokens", 102}}},
         };
         if (received_message == "insufficient context") {
             response->status = 400;
@@ -1740,11 +1740,13 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
             result["content"] = "An incomplete summary";
             result["truncated"] = true;
             result["stop_type"] = "limit";
-            result["tokens_predicted"] = 99;
+            result["tokens_predicted"] = 102;
         } else if (received_message == "unknown stop") {
             result["stop_type"] = "none";
             result["tokens_predicted"] = 12;
         } else if (received_message == "over budget") {
+            result["tokens_predicted"] = 101;
+        } else if (received_message == "equal length") {
             result["tokens_predicted"] = 100;
         }
         response->data = result.dump();
@@ -1774,7 +1776,7 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
     const json metrics = valid.at("result").at("summary").at("metrics");
     require(metrics.at("source_tokens") == 100
             && metrics.at("prompt_tokens") == 80
-            && metrics.at("target_tokens") == 99
+            && metrics.at("target_tokens") == 102
             && metrics.at("generated_tokens") == 20,
             "summary IPC did not expose source, prompt, target, and generated token counts");
     require(metrics.at("compression_ratio_percent") == 20.0
@@ -1789,6 +1791,16 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
     require(metrics.at("timings").at("prompt_per_second") == 7.0
             && metrics.at("timings").at("predicted_per_second") == 2.5,
             "summary IPC did not preserve native inference throughput metrics");
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 206}, {"command", "summary"},
+        {"payload", {{"message", "equal length"}}},
+    });
+    const json equal_length = fixture.response_for(206);
+    require(equal_length.value("ok", false)
+            && equal_length.at("result").at("summary").at("metrics").at("generated_tokens") == 100
+            && equal_length.at("result").at("summary").at("metrics").at("compression_ratio_percent") == 100.0,
+            "summary IPC rejected a completed summary equal in length to its source");
 
     send_frame(fixture.control[0], {
         {"version", 1}, {"id", 202}, {"command", "summary"},
@@ -1831,7 +1843,7 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
             && insufficient_context.at("error").at("status") == 400,
             "summary IPC did not preserve the distinct minimum-context error");
 
-    fixture.shutdown_worker(206);
+    fixture.shutdown_worker(207);
 }
 
 void test_sse_accumulator_reassembles_fragmented_tool_calls() {
