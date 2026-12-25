@@ -7095,6 +7095,43 @@ void server_routes::init_routes() {
             session);
     };
 
+    this->post_summary = [this](const server_http_req & req) {
+        auto res = create_response();
+        const json request = json::parse(req.body);
+        if (!request.is_object() || request.size() != 1
+                || !request.contains("message") || !request["message"].is_string()
+                || request["message"].get<std::string>().empty()) {
+            res->error(format_error_response(
+                "Summary requires exactly one non-empty string field: message.",
+                ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+
+        // Provisional mechanics-only instruction. The final summary template is
+        // intentionally deferred; model-specific serialization remains handled
+        // by the model's configured chat template through the normal chat parser.
+        const json summary_messages = json::array({
+            {{"role", "system"}, {"content", "You are a summarization assistant. Summarize the supplied message."}},
+            {{"role", "user"}, {"content", request["message"]}},
+        });
+        json body = {{"messages", summary_messages}};
+        std::vector<raw_buffer> files;
+        common_chat_session session;
+        json body_parsed = oaicompat_chat_params_parse(
+            ctx_server.vocab,
+            body,
+            meta->chat_params,
+            files,
+            session);
+        return handle_completions_impl(
+            req,
+            SERVER_TASK_TYPE_COMPLETION,
+            body_parsed,
+            files,
+            TASK_RESPONSE_TYPE_OAI_CHAT,
+            session);
+    };
+
     this->post_chat_completions_tok = [this](const server_http_req & req) {
         return handle_count_tokens(req, TASK_RESPONSE_TYPE_OAI_CHAT);
     };
