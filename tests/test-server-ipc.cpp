@@ -1723,7 +1723,10 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
             {"stop_type", "eos"},
             {"tokens_evaluated", 80},
             {"tokens_predicted", 20},
-            {"timings", {{"prompt_ms", 11.5}, {"predicted_ms", 123.4}}},
+            {"timings", {
+                {"prompt_ms", 11.5}, {"prompt_per_second", 7.0},
+                {"predicted_ms", 123.4}, {"predicted_per_second", 2.5},
+            }},
             {"summary_metrics", {{"source_tokens", 100}, {"target_tokens", 99}}},
         };
         if (received_message == "incomplete source") {
@@ -1776,6 +1779,9 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
             && !metrics.at("truncated")
             && metrics.at("within_token_budget"),
             "summary IPC reported incorrect completion metrics");
+    require(metrics.at("timings").at("prompt_per_second") == 7.0
+            && metrics.at("timings").at("predicted_per_second") == 2.5,
+            "summary IPC did not preserve native inference throughput metrics");
 
     send_frame(fixture.control[0], {
         {"version", 1}, {"id", 202}, {"command", "summary"},
