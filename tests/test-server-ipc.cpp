@@ -1776,7 +1776,7 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
             "summary IPC did not expose compression and timing metrics");
     require(metrics.at("completion_status") == "complete"
             && metrics.at("stop_reason") == "eos"
-            && !metrics.at("truncated")
+            && !metrics.at("truncated").get<bool>()
             && metrics.at("within_token_budget"),
             "summary IPC reported incorrect completion metrics");
     require(metrics.at("timings").at("prompt_per_second") == 7.0
@@ -1811,7 +1811,7 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
     const json over_budget = fixture.response_for(204);
     require(!over_budget.value("ok", true)
             && over_budget.at("error").at("code") == "summary_incomplete"
-            && !over_budget.at("error").at("metrics").at("within_token_budget"),
+            && !over_budget.at("error").at("metrics").at("within_token_budget").get<bool>(),
             "summary IPC accepted output that exceeded its target token budget");
 
     fixture.shutdown_worker(205);
