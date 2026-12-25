@@ -1777,7 +1777,7 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
     require(metrics.at("completion_status") == "complete"
             && metrics.at("stop_reason") == "eos"
             && !metrics.at("truncated").get<bool>()
-            && metrics.at("within_token_budget"),
+            && metrics.at("within_token_budget").get<bool>(),
             "summary IPC reported incorrect completion metrics");
     require(metrics.at("timings").at("prompt_per_second") == 7.0
             && metrics.at("timings").at("predicted_per_second") == 2.5,
