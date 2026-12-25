@@ -7107,7 +7107,7 @@ void server_routes::init_routes() {
             return res;
         }
 
-        const std::string & message = request["message"].get_ref<const std::string &>();
+        const std::string message = request["message"].get<std::string>();
         const size_t source_token_count = common_tokenize(ctx_server.vocab, message, false, false).size();
         if (source_token_count < 2) {
             res->error(format_error_response(
