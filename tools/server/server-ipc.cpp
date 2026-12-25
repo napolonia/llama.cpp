@@ -1842,13 +1842,75 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             response["id"] = request_id;
             return true;
         }
-        if (body_json.value("truncated", false)
-                || body_json.value("stop_type", std::string()) == "limit") {
-            response = ipc_error("summary_incomplete",
-                "Summary generation reached a limit before completing.");
+
+        const json summary_metadata = body_json.value("summary_metrics", json::object());
+        const json timings = body_json.value("timings", json::object());
+        const auto is_nonnegative_integer = [](const json & value) {
+            return value.is_number_integer() && !value.is_boolean()
+                && value.get<int64_t>() >= 0;
+        };
+        if (!summary_metadata.is_object()
+                || !summary_metadata.contains("source_tokens")
+                || !is_nonnegative_integer(summary_metadata["source_tokens"])
+                || !summary_metadata.contains("target_tokens")
+                || !is_nonnegative_integer(summary_metadata["target_tokens"])
+                || !body_json.contains("tokens_evaluated")
+                || !is_nonnegative_integer(body_json["tokens_evaluated"])
+                || !body_json.contains("tokens_predicted")
+                || !is_nonnegative_integer(body_json["tokens_predicted"])
+                || !timings.is_object()
+                || !timings.contains("prompt_ms") || !timings["prompt_ms"].is_number()
+                || !timings.contains("predicted_ms") || !timings["predicted_ms"].is_number()
+                || !body_json.contains("stop_type") || !body_json["stop_type"].is_string()
+                || !body_json.contains("truncated") || !body_json["truncated"].is_boolean()) {
+            response = ipc_error("invalid_summary_response",
+                "Summary inference returned incomplete or invalid summary metrics.");
             response["id"] = request_id;
             return true;
         }
+
+        const int64_t source_tokens = summary_metadata["source_tokens"].get<int64_t>();
+        const int64_t target_tokens = summary_metadata["target_tokens"].get<int64_t>();
+        const int64_t prompt_tokens = body_json["tokens_evaluated"].get<int64_t>();
+        const int64_t generated_tokens = body_json["tokens_predicted"].get<int64_t>();
+        if (source_tokens < 2 || target_tokens < 1 || target_tokens >= source_tokens
+                || prompt_tokens < 1) {
+            response = ipc_error("invalid_summary_response",
+                "Summary inference returned inconsistent token counts.");
+            response["id"] = request_id;
+            return true;
+        }
+
+        const std::string stop_reason = body_json["stop_type"].get<std::string>();
+        const bool truncated = body_json["truncated"].get<bool>();
+        const bool within_budget = generated_tokens <= target_tokens;
+        const bool stopped_normally = stop_reason == "eos" || stop_reason == "word";
+        const bool complete = !truncated && within_budget && stopped_normally;
+        const double compression_ratio_percent =
+            static_cast<double>(generated_tokens) * 100.0 / static_cast<double>(source_tokens);
+
+        const json metrics = {
+            {"source_tokens", source_tokens},
+            {"prompt_tokens", prompt_tokens},
+            {"target_tokens", target_tokens},
+            {"generated_tokens", generated_tokens},
+            {"compression_ratio_percent", compression_ratio_percent},
+            {"prompt_processing_duration_ms", timings["prompt_ms"]},
+            {"generation_duration_ms", timings["predicted_ms"]},
+            {"completion_status", complete ? "complete" : "incomplete"},
+            {"stop_reason", stop_reason},
+            {"truncated", truncated},
+            {"within_token_budget", within_budget},
+        };
+
+        if (!complete) {
+            response = ipc_error("summary_incomplete",
+                "Summary generation did not finish normally within its output token budget.");
+            response["id"] = request_id;
+            response["error"]["metrics"] = metrics;
+            return true;
+        }
+
         response = {
             {"version", IPC_PROTOCOL_VERSION},
             {"id", request_id},
@@ -1856,6 +1918,7 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             {"result", {
                 {"summary", {
                     {"content", body_json["content"]},
+                    {"metrics", metrics},
                 }},
             }},
         };
