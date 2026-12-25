@@ -1717,19 +1717,27 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
                 "summary route received fields other than the single message");
         received_message = payload["message"].get<std::string>();
         auto response = std::make_unique<server_http_res>();
+        json result = {
+            {"content", "A concise summary"},
+            {"truncated", false},
+            {"stop_type", "eos"},
+            {"tokens_evaluated", 80},
+            {"tokens_predicted", 20},
+            {"timings", {{"prompt_ms", 11.5}, {"predicted_ms", 123.4}}},
+            {"summary_metrics", {{"source_tokens", 100}, {"target_tokens", 99}}},
+        };
         if (received_message == "incomplete source") {
-            response->data = json{
-                {"content", "An incomplete summary"},
-                {"truncated", true},
-                {"stop_type", "limit"},
-            }.dump();
-        } else {
-            response->data = json{
-                {"content", "A concise summary"},
-                {"truncated", false},
-                {"stop_type", "eos"},
-            }.dump();
+            result["content"] = "An incomplete summary";
+            result["truncated"] = true;
+            result["stop_type"] = "limit";
+            result["tokens_predicted"] = 99;
+        } else if (received_message == "unknown stop") {
+            result["stop_type"] = "none";
+            result["tokens_predicted"] = 12;
+        } else if (received_message == "over budget") {
+            result["tokens_predicted"] = 100;
         }
+        response->data = result.dump();
         return response;
     };
 
@@ -1753,6 +1761,21 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
             "summary route did not receive exactly the supplied message");
     require(valid.at("result").at("summary").at("content") == "A concise summary",
             "summary IPC response did not expose structured summary content");
+    const json metrics = valid.at("result").at("summary").at("metrics");
+    require(metrics.at("source_tokens") == 100
+            && metrics.at("prompt_tokens") == 80
+            && metrics.at("target_tokens") == 99
+            && metrics.at("generated_tokens") == 20,
+            "summary IPC did not expose source, prompt, target, and generated token counts");
+    require(metrics.at("compression_ratio_percent") == 20.0
+            && metrics.at("prompt_processing_duration_ms") == 11.5
+            && metrics.at("generation_duration_ms") == 123.4,
+            "summary IPC did not expose compression and timing metrics");
+    require(metrics.at("completion_status") == "complete"
+            && metrics.at("stop_reason") == "eos"
+            && !metrics.at("truncated")
+            && metrics.at("within_token_budget"),
+            "summary IPC reported incorrect completion metrics");
 
     send_frame(fixture.control[0], {
         {"version", 1}, {"id", 202}, {"command", "summary"},
@@ -1762,8 +1785,30 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
     require(!incomplete.value("ok", true)
             && incomplete.at("error").at("code") == "summary_incomplete",
             "summary IPC accepted a generation that ended at its output limit");
+    require(incomplete.at("error").at("metrics").at("completion_status") == "incomplete"
+            && incomplete.at("error").at("metrics").at("stop_reason") == "limit",
+            "incomplete summary error did not preserve its generation metrics");
 
-    fixture.shutdown_worker(203);
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 203}, {"command", "summary"},
+        {"payload", {{"message", "unknown stop"}}},
+    });
+    const json unknown_stop = fixture.response_for(203);
+    require(!unknown_stop.value("ok", true)
+            && unknown_stop.at("error").at("code") == "summary_incomplete",
+            "summary IPC accepted a generation without a normal stop reason");
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 204}, {"command", "summary"},
+        {"payload", {{"message", "over budget"}}},
+    });
+    const json over_budget = fixture.response_for(204);
+    require(!over_budget.value("ok", true)
+            && over_budget.at("error").at("code") == "summary_incomplete"
+            && !over_budget.at("error").at("metrics").at("within_token_budget"),
+            "summary IPC accepted output that exceeded its target token budget");
+
+    fixture.shutdown_worker(205);
 }
 
 void test_sse_accumulator_reassembles_fragmented_tool_calls() {
