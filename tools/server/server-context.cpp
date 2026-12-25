@@ -7125,7 +7125,9 @@ void server_routes::init_routes() {
         const int32_t target_token_count = static_cast<int32_t>(source_token_count - 1);
         std::ostringstream prompt;
         prompt
-            << "Summarize the text below in fewer than " << source_token_count << " tokens.\n\n"
+            << "Summarize the text below in fewer than " << source_token_count << " tokens.\n"
+            << "The summary must use no more than " << target_token_count << " tokens. "
+               "This is a strict maximum. Complete the summary within this budget; do not exceed it.\n\n"
             << "Preserve facts, decisions, requirements, constraints, unresolved questions, "
                "and relevant names, numbers, identifiers, and technical details.\n"
             << "Remove repetition and unnecessary wording. Do not add information absent "
@@ -7161,12 +7163,23 @@ void server_routes::init_routes() {
             {"top_k", 40},
         };
         std::vector<raw_buffer> files;
-        return handle_completions_impl(
+        auto inference = handle_completions_impl(
             req,
             SERVER_TASK_TYPE_COMPLETION,
             body,
             files,
             TASK_RESPONSE_TYPE_NONE);
+        if (inference && inference->status >= 200 && inference->status < 300) {
+            json completion = json::parse_no_throw(inference->data);
+            if (completion.is_object()) {
+                completion["summary_metrics"] = {
+                    {"source_tokens", source_token_count},
+                    {"target_tokens", target_token_count},
+                };
+                inference->data = completion.dump();
+            }
+        }
+        return inference;
     };
 
     this->post_chat_completions_tok = [this](const server_http_req & req) {
