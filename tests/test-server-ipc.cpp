@@ -1705,6 +1705,50 @@ void test_context_wait_wakes_on_cancellation_and_peer_disconnect() {
     }
 }
 
+void test_summary_command_accepts_only_message_and_returns_summary_content() {
+    ipc_fixture fixture;
+    int route_calls = 0;
+    std::string received_message;
+    fixture.routes.post_summary = [&](const server_http_req & req) {
+        ++route_calls;
+        const json payload = json::parse(req.body);
+        require(payload.is_object() && payload.size() == 1
+                && payload.contains("message") && payload["message"].is_string(),
+                "summary route received fields other than the single message");
+        received_message = payload["message"].get<std::string>();
+        auto response = std::make_unique<server_http_res>();
+        response->data = json{
+            {"choices", json::array({
+                {{"message", {{"content", "A concise summary"}}}},
+            })},
+        }.dump();
+        return response;
+    };
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 200}, {"command", "summary"},
+        {"payload", {{"message", "source message"}, {"history", json::array()}}},
+    });
+    const json invalid = fixture.response_for(200);
+    require(!invalid.value("ok", true)
+            && invalid.at("error").at("code") == "invalid_payload",
+            "summary command accepted an extra history field");
+    require(route_calls == 0, "invalid summary payload reached the inference route");
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 201}, {"command", "summary"},
+        {"payload", {{"message", "only this message"}}},
+    });
+    const json valid = fixture.response_for(201);
+    require(valid.value("ok", false), "valid summary command failed");
+    require(route_calls == 1 && received_message == "only this message",
+            "summary route did not receive exactly the supplied message");
+    require(valid.at("result").at("summary").at("content") == "A concise summary",
+            "summary IPC response did not expose structured summary content");
+
+    fixture.shutdown_worker(202);
+}
+
 void test_sse_accumulator_reassembles_fragmented_tool_calls() {
     server_ipc_sse_accumulator accumulator;
     std::vector<json> events;
@@ -1800,6 +1844,7 @@ int main() {
         test_context_cancellation_during_prepare();
         test_context_worker_shutdown_during_prepare();
         test_context_wait_wakes_on_cancellation_and_peer_disconnect();
+        test_summary_command_accepts_only_message_and_returns_summary_content();
         test_sse_accumulator_reassembles_fragmented_tool_calls();
         test_sse_accumulator_emits_reasoning_and_text_in_order();
         test_sse_accumulator_preserves_usage_and_timings();
