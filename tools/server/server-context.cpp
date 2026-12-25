@@ -7148,7 +7148,7 @@ void server_routes::init_routes() {
         if (meta->slot_n_ctx <= 0 || required_positions > meta->slot_n_ctx) {
             res->error(format_error_response(
                 "The summary prompt and its output budget exceed the loaded model's available context capacity.",
-                ERROR_TYPE_EXCEED_CONTEXT_SIZE));
+                ERROR_TYPE_MIN_CONTEXT_SIZE));
             return res;
         }
 
