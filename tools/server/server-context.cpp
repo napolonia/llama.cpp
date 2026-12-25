@@ -6377,6 +6377,9 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
                 const int32_t requested_output_limit = task.params.n_predict;
                 task.params.n_predict = static_cast<int32_t>(effective_output_limit);
+                for (auto & child_task : task.child_tasks) {
+                    child_task.params.n_predict = task.params.n_predict;
+                }
                 SRV_DBG("CONTEXT_TRACE phase=output_limit_applied request=%llu turn=%s stage=%s sequence=%llu revision=%llu requested=%d effective=%d prompt_positions=%lld capacity=%d\\n",
                         static_cast<unsigned long long>(req.context_stage->model_turn_request_id),
                         req.context_stage->turn_id.c_str(), req.context_stage->stage_id.c_str(),
