@@ -1835,15 +1835,17 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     }
 
     if (command == "summary") {
-        if (!body_json.contains("choices") || !body_json["choices"].is_array()
-                || body_json["choices"].empty()
-                || !body_json["choices"][0].is_object()
-                || !body_json["choices"][0].contains("message")
-                || !body_json["choices"][0]["message"].is_object()
-                || !body_json["choices"][0]["message"].contains("content")
-                || !body_json["choices"][0]["message"]["content"].is_string()) {
+        if (!body_json.contains("content") || !body_json["content"].is_string()
+                || body_json["content"].get<std::string>().empty()) {
             response = ipc_error("invalid_summary_response",
-                "Summary inference returned no string message content.");
+                "Summary inference returned no non-empty summary content.");
+            response["id"] = request_id;
+            return true;
+        }
+        if (body_json.value("truncated", false)
+                || body_json.value("stop_type", std::string()) == "limit") {
+            response = ipc_error("summary_incomplete",
+                "Summary generation reached a limit before completing.");
             response["id"] = request_id;
             return true;
         }
@@ -1853,7 +1855,7 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             {"ok", true},
             {"result", {
                 {"summary", {
-                    {"content", body_json["choices"][0]["message"]["content"]},
+                    {"content", body_json["content"]},
                 }},
             }},
         };
