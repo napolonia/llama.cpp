@@ -1873,7 +1873,7 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
         const int64_t target_tokens = summary_metadata["target_tokens"].get<int64_t>();
         const int64_t prompt_tokens = body_json["tokens_evaluated"].get<int64_t>();
         const int64_t generated_tokens = body_json["tokens_predicted"].get<int64_t>();
-        if (source_tokens < 2 || target_tokens < 1 || target_tokens >= source_tokens
+        if (source_tokens < 2 || target_tokens != source_tokens + 2
                 || prompt_tokens < 1) {
             response = ipc_error("invalid_summary_response",
                 "Summary inference returned inconsistent token counts.");
@@ -1883,7 +1883,11 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
 
         const std::string stop_reason = body_json["stop_type"].get<std::string>();
         const bool truncated = body_json["truncated"].get<bool>();
-        const bool within_budget = generated_tokens <= target_tokens;
+        // The extra two generated tokens are a detection margin, not part of
+        // the accepted summary. Equal-length summaries are valid; anything
+        // longer than the source must be rejected even if generation stopped
+        // normally before exhausting the larger detection allowance.
+        const bool within_budget = generated_tokens <= source_tokens;
         const bool stopped_normally = stop_reason == "eos" || stop_reason == "word";
         const bool complete = !truncated && within_budget && stopped_normally;
         const double compression_ratio_percent =
