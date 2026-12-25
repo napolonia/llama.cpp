@@ -6182,7 +6182,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         );
     }
 
-    if (!ctx_server.has_cap_chat()) {
+    if (!ctx_server.has_cap_chat() && res_type != TASK_RESPONSE_TYPE_NONE) {
         res->error(format_error_response("this server does not support chat/completions", ERROR_TYPE_NOT_SUPPORTED));
         return res;
     }
