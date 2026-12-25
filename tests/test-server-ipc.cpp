@@ -1729,6 +1729,12 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
             }},
             {"summary_metrics", {{"source_tokens", 100}, {"target_tokens", 99}}},
         };
+        if (received_message == "insufficient context") {
+            response->error(format_error_response(
+                "The summary prompt and its output budget exceed the loaded model's available context capacity.",
+                ERROR_TYPE_MIN_CONTEXT_SIZE));
+            return response;
+        }
         if (received_message == "incomplete source") {
             result["content"] = "An incomplete summary";
             result["truncated"] = true;
@@ -1814,7 +1820,17 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
             && !over_budget.at("error").at("metrics").at("within_token_budget").get<bool>(),
             "summary IPC accepted output that exceeded its target token budget");
 
-    fixture.shutdown_worker(205);
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 205}, {"command", "summary"},
+        {"payload", {{"message", "insufficient context"}}},
+    });
+    const json insufficient_context = fixture.response_for(205);
+    require(!insufficient_context.value("ok", true)
+            && insufficient_context.at("error").at("code") == "min_context_size_error"
+            && insufficient_context.at("error").at("status") == 400,
+            "summary IPC did not preserve the distinct minimum-context error");
+
+    fixture.shutdown_worker(206);
 }
 
 void test_sse_accumulator_reassembles_fragmented_tool_calls() {
