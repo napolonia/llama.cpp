@@ -1717,11 +1717,19 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
                 "summary route received fields other than the single message");
         received_message = payload["message"].get<std::string>();
         auto response = std::make_unique<server_http_res>();
-        response->data = json{
-            {"choices", json::array({
-                {{"message", {{"content", "A concise summary"}}}},
-            })},
-        }.dump();
+        if (received_message == "incomplete source") {
+            response->data = json{
+                {"content", "An incomplete summary"},
+                {"truncated", true},
+                {"stop_type", "limit"},
+            }.dump();
+        } else {
+            response->data = json{
+                {"content", "A concise summary"},
+                {"truncated", false},
+                {"stop_type", "eos"},
+            }.dump();
+        }
         return response;
     };
 
@@ -1746,7 +1754,16 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
     require(valid.at("result").at("summary").at("content") == "A concise summary",
             "summary IPC response did not expose structured summary content");
 
-    fixture.shutdown_worker(202);
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 202}, {"command", "summary"},
+        {"payload", {{"message", "incomplete source"}}},
+    });
+    const json incomplete = fixture.response_for(202);
+    require(!incomplete.value("ok", true)
+            && incomplete.at("error").at("code") == "summary_incomplete",
+            "summary IPC accepted a generation that ended at its output limit");
+
+    fixture.shutdown_worker(203);
 }
 
 void test_sse_accumulator_reassembles_fragmented_tool_calls() {
