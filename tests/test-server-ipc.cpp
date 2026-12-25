@@ -1730,9 +1730,10 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
             {"summary_metrics", {{"source_tokens", 100}, {"target_tokens", 99}}},
         };
         if (received_message == "insufficient context") {
-            response->error(format_error_response(
+            response->status = 400;
+            response->data = format_error_response(
                 "The summary prompt and its output budget exceed the loaded model's available context capacity.",
-                ERROR_TYPE_MIN_CONTEXT_SIZE));
+                ERROR_TYPE_MIN_CONTEXT_SIZE).dump();
             return response;
         }
         if (received_message == "incomplete source") {
