@@ -1897,6 +1897,7 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             {"compression_ratio_percent", compression_ratio_percent},
             {"prompt_processing_duration_ms", timings["prompt_ms"]},
             {"generation_duration_ms", timings["predicted_ms"]},
+            {"timings", timings},
             {"completion_status", complete ? "complete" : "incomplete"},
             {"stop_reason", stop_reason},
             {"truncated", truncated},
