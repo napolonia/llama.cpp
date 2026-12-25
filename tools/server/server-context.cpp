@@ -6350,12 +6350,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             if (decision.contains("effective_output_token_limit")) {
                 const json & effective_value = decision["effective_output_token_limit"];
                 int64_t effective_output_limit = -1;
-                if (effective_value.is_number_unsigned()) {
-                    const uint64_t value = effective_value.get<uint64_t>();
-                    if (value <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
-                        effective_output_limit = static_cast<int64_t>(value);
-                    }
-                } else if (effective_value.is_number_integer() && !effective_value.is_boolean()) {
+                if (effective_value.is_number_integer() && !effective_value.is_boolean()) {
                     effective_output_limit = effective_value.get<int64_t>();
                 }
 
