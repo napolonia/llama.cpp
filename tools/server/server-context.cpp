@@ -7115,7 +7115,7 @@ void server_routes::init_routes() {
                 ERROR_TYPE_INVALID_REQUEST));
             return res;
         }
-        if (source_token_count > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+        if (source_token_count > static_cast<size_t>(std::numeric_limits<int32_t>::max() - 2)) {
             res->error(format_error_response(
                 "The message exceeds the supported summary token budget.",
                 ERROR_TYPE_EXCEED_CONTEXT_SIZE));
