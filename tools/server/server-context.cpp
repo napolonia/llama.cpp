@@ -6279,7 +6279,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             // This is the authoritative post-template, post-media/tokenization,
             // post-parameter-evaluation boundary. Do not move this before task
             // construction: these values describe the task that would be posted.
-            const server_task & task = tasks.front();
+            server_task & task = tasks.front();
             const bool mtmd_used = res_type != TASK_RESPONSE_TYPE_NONE && ctx_server.mctx != nullptr;
             const json measurements = {
                 {"server_token_count", task.tokens.size()},
@@ -6341,6 +6341,48 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                     }},
                 });
                 return res;
+            }
+
+            // Context may reduce the requested output reserve after measuring
+            // the fully processed prompt. Apply the accepted cap to the task
+            // itself, before it reaches the scheduler/slot generation path.
+            if (decision.contains("effective_output_token_limit")) {
+                const json & effective_value = decision["effective_output_token_limit"];
+                int64_t effective_output_limit = -1;
+                if (effective_value.is_number_unsigned()) {
+                    const uint64_t value = effective_value.get<uint64_t>();
+                    if (value <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+                        effective_output_limit = static_cast<int64_t>(value);
+                    }
+                } else if (effective_value.is_number_integer() && !effective_value.is_boolean()) {
+                    effective_output_limit = effective_value.get<int64_t>();
+                }
+
+                if (effective_output_limit < 1
+                        || effective_output_limit > task.params.n_predict
+                        || effective_output_limit > std::numeric_limits<int32_t>::max()) {
+                    const std::string message =
+                        "Context validation returned an invalid effective output-token limit.";
+                    res->error({
+                        {"code", 500},
+                        {"message", message},
+                        {"context_error", {
+                            {"code", "context_internal_error"},
+                            {"message", message},
+                        }},
+                    });
+                    return res;
+                }
+
+                const int32_t requested_output_limit = task.params.n_predict;
+                task.params.n_predict = static_cast<int32_t>(effective_output_limit);
+                SRV_DBG("CONTEXT_TRACE phase=output_limit_applied request=%llu turn=%s stage=%s sequence=%llu revision=%llu requested=%d effective=%d prompt_positions=%lld capacity=%d\\n",
+                        static_cast<unsigned long long>(req.context_stage->model_turn_request_id),
+                        req.context_stage->turn_id.c_str(), req.context_stage->stage_id.c_str(),
+                        static_cast<unsigned long long>(req.context_stage->stage_sequence),
+                        static_cast<unsigned long long>(req.context_stage->candidate_revision),
+                        requested_output_limit, task.params.n_predict,
+                        static_cast<long long>(task.tokens.pos_next()), meta->slot_n_ctx);
             }
         }
 
