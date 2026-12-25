@@ -36,6 +36,7 @@
 #include <exception>
 #include <memory>
 #include <filesystem>
+#include <limits>
 #include <random>
 #include <utility>
 #include <fstream>
