@@ -1956,7 +1956,7 @@ int main() {
         test_context_cancellation_during_prepare();
         test_context_worker_shutdown_during_prepare();
         test_context_wait_wakes_on_cancellation_and_peer_disconnect();
-        test_summary_command_accepts_only_message_and_returns_summary_content();
+        test_summary_command_accepts_message_and_optional_role();
         test_sse_accumulator_reassembles_fragmented_tool_calls();
         test_sse_accumulator_emits_reasoning_and_text_in_order();
         test_sse_accumulator_preserves_usage_and_timings();
