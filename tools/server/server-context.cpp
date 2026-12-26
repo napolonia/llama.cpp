@@ -7276,9 +7276,10 @@ line ::= [^\n]+
                 {"generated_tokens", generated},
                 {"tokens_evaluated", evaluated},
                 {"within_token_budget", within_token_budget},
+                {"summary_generated", true},
             };
             if (!within_token_budget) {
-                completion["summary_error"] = {
+                completion["summary_metrics"]["error"] = {
                     {"code", "exceed_context_size_error"},
                     {"message", "The generated summary exceeded the source message length."},
                 };
