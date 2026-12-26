@@ -7169,6 +7169,11 @@ void server_routes::init_routes() {
             {"temperature", 0.2},
             {"top_p", 0.9},
             {"top_k", 40},
+            // A dedicated summary is a plain completion, not a reasoning task.
+            // Override server-wide reasoning defaults inherited by completion tasks.
+            {"reasoning_format", "none"},
+            {"reasoning_control", false},
+            {"reasoning_budget_tokens", -1},
         };
         std::vector<raw_buffer> files;
         auto inference = handle_completions_impl(
