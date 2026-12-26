@@ -1912,7 +1912,10 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
             response = ipc_error("summary_incomplete",
                 "Summary generation did not finish normally within its output token budget.");
             response["id"] = request_id;
-            response["error"]["metrics"] = metrics;
+            response["error"]["details"] = {
+                {"metrics", metrics},
+                {"generated_content", body_json.value("content", std::string())},
+            };
             return true;
         }
 
