@@ -7100,14 +7100,14 @@ void server_routes::init_routes() {
         const json request = json::parse_no_throw(req.body);
         if (!request.is_object() || request.size() != 1
                 || !request.contains("message") || !request["message"].is_string()
-                || request["message"].get_ref<const std::string &>().empty()) {
+                || request["message"].get<std::string>().empty()) {
             res->error(format_error_response(
                 "Summary requires exactly one non-empty string field: message.",
                 ERROR_TYPE_INVALID_REQUEST));
             return res;
         }
 
-        const std::string & message = request["message"].get_ref<const std::string &>();
+        const std::string message = request["message"].get<std::string>();
         const size_t source_token_count = common_tokenize(ctx_server.vocab, message, false, false).size();
         if (source_token_count < 2) {
             res->error(format_error_response(
