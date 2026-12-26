@@ -7098,10 +7098,17 @@ void server_routes::init_routes() {
 	this->post_summary = [this](const server_http_req & req) {
     auto res = create_response();
     const json request = json::parse_no_throw(req.body);
-    if (!request.is_object() || !request.contains("message") || 
-    !request["message"].is_string()) {
+    const bool has_valid_shape =
+        request.is_object() &&
+        request.contains("message") &&
+        request["message"].is_string() &&
+        (request.size() == 1 ||
+         (request.size() == 2 &&
+          request.contains("role") &&
+          request["role"].is_string()));
+    if (!has_valid_shape) {
         res->error(format_error_response(
-            "Summary requires exactly one non-empty string field: message.",
+            "Summary requires a non-empty string field 'message' and an optional string field 'role'.",
             ERROR_TYPE_INVALID_REQUEST));
         return res;
     }
@@ -7109,13 +7116,20 @@ void server_routes::init_routes() {
     const std::string message = request["message"].get<std::string>();
     if (message.empty()) {
         res->error(format_error_response(
-            "Summary requires exactly one non-empty string field: message.",
+            "Summary requires a non-empty string field 'message' and an optional string field 'role'.",
             ERROR_TYPE_INVALID_REQUEST));
         return res;
     }
-    
-    std::string role = request.contains("role") ? 
-    	request["role"].get<std::string>() : "user";
+
+    const std::string role = request.contains("role")
+        ? request["role"].get<std::string>()
+        : "user";
+    if (role != "user" && role != "assistant") {
+        res->error(format_error_response(
+            "Summary role must be either 'user' or 'assistant'.",
+            ERROR_TYPE_INVALID_REQUEST));
+        return res;
+    }
 
     const size_t source_token_count = common_tokenize(ctx_server.vocab, message, false, false).size();
     if (source_token_count < 2) {
