@@ -7161,7 +7161,7 @@ void server_routes::init_routes() {
        "- Never repeat the summary or any previously written section.\n"
        "- Do not include an introduction, explanation, analysis, conclusion, or commentary.\n"
        "- After the final applicable section, stop immediately.\n"
-       "Output only the summary sections and their content.\\n\\n"
+       "Output only the summary sections and their content.\n\n"
     << "LENGTH\n"
                "Keep the complete summary within "
             << source_token_count
