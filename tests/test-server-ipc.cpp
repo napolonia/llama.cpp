@@ -1705,17 +1705,22 @@ void test_context_wait_wakes_on_cancellation_and_peer_disconnect() {
     }
 }
 
-void test_summary_command_accepts_only_message_and_returns_summary_content() {
+void test_summary_command_accepts_message_and_optional_role() {
     ipc_fixture fixture;
     int route_calls = 0;
     std::string received_message;
+    std::string received_role;
     fixture.routes.post_summary = [&](const server_http_req & req) {
         ++route_calls;
         const json payload = json::parse(req.body);
-        require(payload.is_object() && payload.size() == 1
-                && payload.contains("message") && payload["message"].is_string(),
-                "summary route received fields other than the single message");
+        require(payload.is_object()
+                && payload.contains("message") && payload["message"].is_string()
+                && (payload.size() == 1
+                    || (payload.size() == 2 && payload.contains("role")
+                        && payload["role"].is_string())),
+                "summary route received fields other than message and optional role");
         received_message = payload["message"].get<std::string>();
+        received_role = payload.value("role", std::string());
         auto response = std::make_unique<server_http_res>();
         json result = {
             {"content", "A concise summary"},
@@ -1769,8 +1774,18 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
     });
     const json valid = fixture.response_for(201);
     require(valid.value("ok", false), "valid summary command failed");
-    require(route_calls == 1 && received_message == "only this message",
+    require(route_calls == 1 && received_message == "only this message" && received_role.empty(),
             "summary route did not receive exactly the supplied message");
+
+    send_frame(fixture.control[0], {
+        {"version", 1}, {"id", 208}, {"command", "summary"},
+        {"payload", {{"message", "assistant source"}, {"role", "assistant"}}},
+    });
+    const json assistant_role = fixture.response_for(208);
+    require(assistant_role.value("ok", false)
+            && route_calls == 2 && received_message == "assistant source"
+            && received_role == "assistant",
+            "summary IPC did not forward the optional assistant source role");
     require(valid.at("result").at("summary").at("content") == "A concise summary",
             "summary IPC response did not expose structured summary content");
     const json metrics = valid.at("result").at("summary").at("metrics");
@@ -1843,7 +1858,7 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
             && insufficient_context.at("error").at("status") == 400,
             "summary IPC did not preserve the distinct minimum-context error");
 
-    fixture.shutdown_worker(207);
+    fixture.shutdown_worker(209);
 }
 
 void test_sse_accumulator_reassembles_fragmented_tool_calls() {
