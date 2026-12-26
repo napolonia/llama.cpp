@@ -1614,10 +1614,25 @@ bool server_ipc_context::dispatch(const json & request, json & response) {
     server_http_context::handler_t handler;
     std::string path;
     if (command == "summary") {
-        if (payload.size() != 1 || !payload.contains("message")
-                || !valid_nonempty_string(payload["message"])) {
+        const bool has_valid_shape =
+            payload.is_object()
+            && payload.contains("message")
+            && valid_nonempty_string(payload["message"])
+            && (payload.size() == 1
+                || (payload.size() == 2
+                    && payload.contains("role")
+                    && payload["role"].is_string()));
+        if (!has_valid_shape) {
             response = ipc_error("invalid_payload",
-                "Summary requires exactly one non-empty string field: message.");
+                "Summary requires a non-empty string field 'message' and an optional string field 'role'.");
+            response["id"] = request_id;
+            return true;
+        }
+        if (payload.contains("role")
+                && payload["role"] != "user"
+                && payload["role"] != "assistant") {
+            response = ipc_error("invalid_payload",
+                "Summary role must be either 'user' or 'assistant'.");
             response["id"] = request_id;
             return true;
         }
