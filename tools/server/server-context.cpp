@@ -7262,20 +7262,27 @@ line ::= [^\n]+
                 return res;
             }
 
-            if (generated > static_cast<int32_t>(source_token_count)) {
-                res->error(format_error_response(
-                    "The generated summary exceeded the source message length.",
-                    ERROR_TYPE_EXCEED_CONTEXT_SIZE));
-                return res;
-            }
+            const bool within_token_budget =
+                generated <= static_cast<int32_t>(source_token_count);
 
+            // A completed summary is useful even when it is longer than its
+            // source. Preserve the generated text and report the exceeded
+            // source-relative budget as metadata for the Python caller.
+            completion["summary_generated"] = true;
             completion["summary_metrics"] = {
                 {"source_tokens", source_token_count},
                 {"prompt_tokens", prompt_tokens.size()},
                 {"target_tokens", target_token_count},
                 {"generated_tokens", generated},
                 {"tokens_evaluated", evaluated},
+                {"within_token_budget", within_token_budget},
             };
+            if (!within_token_budget) {
+                completion["summary_error"] = {
+                    {"code", "exceed_context_size_error"},
+                    {"message", "The generated summary exceeded the source message length."},
+                };
+            }
             inference->data = completion.dump();
         }
     }
