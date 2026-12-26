@@ -1810,8 +1810,8 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
     require(!incomplete.value("ok", true)
             && incomplete.at("error").at("code") == "summary_incomplete",
             "summary IPC accepted a generation that ended at its output limit");
-    require(incomplete.at("error").at("metrics").at("completion_status") == "incomplete"
-            && incomplete.at("error").at("metrics").at("stop_reason") == "limit",
+    require(incomplete.at("error").at("details").at("metrics").at("completion_status") == "incomplete"
+            && incomplete.at("error").at("details").at("metrics").at("stop_reason") == "limit",
             "incomplete summary error did not preserve its generation metrics");
 
     send_frame(fixture.control[0], {
@@ -1830,7 +1830,7 @@ void test_summary_command_accepts_only_message_and_returns_summary_content() {
     const json over_budget = fixture.response_for(204);
     require(!over_budget.value("ok", true)
             && over_budget.at("error").at("code") == "summary_incomplete"
-            && !over_budget.at("error").at("metrics").at("within_token_budget").get<bool>(),
+            && !over_budget.at("error").at("details").at("metrics").at("within_token_budget").get<bool>(),
             "summary IPC accepted output that exceeded its target token budget");
 
     send_frame(fixture.control[0], {
