@@ -7095,6 +7095,10 @@ void server_routes::init_routes() {
             session);
     };
 
+    this->post_chat_completions_tok = [this](const server_http_req & req) {
+        return handle_count_tokens(req, TASK_RESPONSE_TYPE_OAI_CHAT);
+    };
+
 	this->post_summary = [this](const server_http_req & req) {
     auto res = create_response();
     const json request = json::parse_no_throw(req.body);
