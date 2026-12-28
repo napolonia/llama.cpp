@@ -7238,10 +7238,10 @@ retain-item ::= "- " [^\n<>]+
         std::string user_content;
         user_content.reserve(attempt_prefix.size() + message.size() + 200);
         user_content += attempt_prefix;
-        user_content += "SOURCE MESSAGE\\n";
+        user_content += "SOURCE MESSAGE\n";
         user_content += "MESSAGE ROLE: ";
         user_content += role;
-        user_content += "\\n\\n";
+        user_content += "\n\n";
         user_content += message;
 
         common_chat_templates_inputs tmpl_inputs;
