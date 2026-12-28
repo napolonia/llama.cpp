@@ -7149,8 +7149,7 @@ void server_routes::init_routes() {
         return res;
     }
 
-    // One token for an output equal to the source, one to tell a completed
-    // over-budget result from a generation that merely stopped at the limit.
+    // Leave room to distinguish a completed output from one cut off at the limit.
     const int32_t target_token_count = static_cast<int32_t>(source_token_count + 2);
 
     // Keep this native prompt aligned with betterVRAMd's
@@ -7178,135 +7177,189 @@ void server_routes::init_routes() {
         "RETAIN\n"
         "- Critical exact detail not already in CONTEXT.\n\n";
 
-    // Fixed, short delimiter. A hashed one costs ~30 prompt tokens of digits
-    // that small models attend to poorly and sometimes copy into the output.
-    // The loop still guarantees the message cannot contain the delimiter.
-    std::string message_delimiter = "<<<SOURCE_MESSAGE>>>";
-    while (message.find(message_delimiter) != std::string::npos) {
-        message_delimiter.insert(message_delimiter.size() - 3, "_");
-    }
-
-    std::string prompt;
-    prompt.reserve(prompt_prefix.size() + message.size() + message_delimiter.size() * 2 + 200);
-    prompt += prompt_prefix;
-    prompt += message_delimiter;
-    prompt += '\n';
-    prompt += "MESSAGE ROLE: ";
-    prompt += role;
-    prompt += "\n\n";
-    prompt += message;
-    prompt += "\n<<<END ";
-    prompt += message_delimiter;
-    prompt += ">>>\n";
-
-    // Tokenizing our own plain-text prompt and passing IDs keeps source text
-    // from being interpreted as special-token syntax.
-    const llama_tokens prompt_tokens = common_tokenize(ctx_server.vocab, prompt, true, false);
-    const int64_t required_positions =
-        static_cast<int64_t>(prompt_tokens.size()) + target_token_count;
-    if (meta->slot_n_ctx <= 0 || required_positions > meta->slot_n_ctx) {
-        res->error(format_error_response(
-            "The summary prompt and its output budget exceed the loaded model's available context capacity.",
-            ERROR_TYPE_MIN_CONTEXT_SIZE));
-        return res;
-    }
-
-// Match the CONTEXT / RETAIN format accepted by
-// betterVRAMd's validate_summary_output(). RETAIN is optional because
-// the CONTEXT summary may already contain every useful detail.
-static const std::string summary_grammar = R"gbnf(
+    // Match the CONTEXT / RETAIN format accepted by
+    // betterVRAMd's validate_summary_output(). RETAIN is optional.
+    static const std::string summary_grammar = R"gbnf(
 root ::= context-section retain-section? | retain-section
 context-section ::= "CONTEXT\n" [^\n]+
 retain-section ::= "RETAIN\n" retain-item ("\n" retain-item)*
 retain-item ::= "- " [^\n]+
 )gbnf";
 
-    // Dedicated plain completion, not the chat template.
-    json body = {
-        {"prompt", prompt_tokens},
-        {"n_predict", target_token_count},
-        {"temperature", 0.2},
-        {"top_p", 0.9},
-        {"top_k", 40},
-        {"min_p", 0.05}, //added
-        {"repeat_penalty", 1.05}, //added
-        {"repeat_last_n", 64}, //added
-        {"grammar", summary_grammar},
-        {"cache_prompt", true},
-        // Fixed seed: a summary endpoint usually wants reproducibility. Drop it
-        // if you want per-request variation.
-        {"seed", 0},
-        {"reasoning_format", "none"},
-       {"reasoning_control", false},
-        {"reasoning_budget_tokens", -1},
+    const auto grammar_valid = [](const std::string & output) {
+        std::vector<std::string> lines;
+        size_t start = 0;
+        while (start <= output.size()) {
+            const size_t end = output.find('\n', start);
+            lines.push_back(output.substr(start, end == std::string::npos ? std::string::npos : end - start));
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+
+        size_t index = 0;
+        if (!lines.empty() && lines[0] == "CONTEXT") {
+            if (lines.size() < 2 || lines[1].empty()) return false;
+            index = 2;
+            if (index == lines.size()) return true;
+            if (lines[index] != "RETAIN") return false;
+            ++index;
+        } else if (!lines.empty() && lines[0] == "RETAIN") {
+            index = 1;
+        } else {
+            return false;
+        }
+        if (index >= lines.size()) return false;
+        for (; index < lines.size(); ++index) {
+            if (lines[index].size() <= 2 || lines[index].compare(0, 2, "- ") != 0) return false;
+        }
+        return true;
     };
-    std::vector<raw_buffer> files;
-    auto inference = handle_completions_impl(
-        req,
-        SERVER_TASK_TYPE_COMPLETION,
-        body,
-        files,
-        TASK_RESPONSE_TYPE_NONE);
-    if (!inference) {
-        return inference;
+
+    std::string message_delimiter = "<<<SOURCE_MESSAGE>>>";
+    while (message.find(message_delimiter) != std::string::npos) {
+        message_delimiter.insert(message_delimiter.size() - 3, "_");
     }
-    if (inference->status >= 200 && inference->status < 300) {
+
+    const auto run_attempt = [&](bool retry) -> std::unique_ptr<server_res_generator> {
+        std::string attempt_prefix = prompt_prefix;
+        if (retry) {
+            const std::string original =
+                "Make the summary shorter than the source message whenever possible.";
+            const std::string retry_instruction =
+                "The previous attempt was rejected because it was not shorter than the source. "
+                "Produce a genuinely shorter summary now.";
+            const size_t pos = attempt_prefix.find(original);
+            if (pos != std::string::npos) {
+                attempt_prefix.replace(pos, original.size(), retry_instruction);
+            }
+        }
+
+        std::string prompt;
+        prompt.reserve(attempt_prefix.size() + message.size() + message_delimiter.size() * 2 + 200);
+        prompt += attempt_prefix;
+        prompt += message_delimiter;
+        prompt += '\n';
+        prompt += "MESSAGE ROLE: ";
+        prompt += role;
+        prompt += "\n\n";
+        prompt += message;
+        prompt += "\n<<<END ";
+        prompt += message_delimiter;
+        prompt += ">>>\n";
+
+        const llama_tokens prompt_tokens = common_tokenize(ctx_server.vocab, prompt, true, false);
+        const int64_t required_positions =
+            static_cast<int64_t>(prompt_tokens.size()) + target_token_count;
+        if (meta->slot_n_ctx <= 0 || required_positions > meta->slot_n_ctx) {
+            auto attempt_error = create_response();
+            attempt_error->error(format_error_response(
+                "The summary prompt and its output budget exceed the loaded model's available context capacity.",
+                ERROR_TYPE_MIN_CONTEXT_SIZE));
+            return attempt_error;
+        }
+
+        json body = {
+            {"prompt", prompt_tokens},
+            {"n_predict", target_token_count},
+            {"temperature", 0.2},
+            {"top_p", 0.9},
+            {"top_k", 40},
+            {"min_p", 0.05},
+            {"repeat_penalty", 1.05},
+            {"repeat_last_n", 64},
+            {"grammar", summary_grammar},
+            {"cache_prompt", true},
+            {"seed", 0},
+            {"reasoning_format", "none"},
+            {"reasoning_control", false},
+            {"reasoning_budget_tokens", -1},
+        };
+        std::vector<raw_buffer> files;
+        return handle_completions_impl(
+            req, SERVER_TASK_TYPE_COMPLETION, body, files, TASK_RESPONSE_TYPE_NONE);
+    };
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        auto inference = run_attempt(attempt == 1);
+        if (!inference) return inference;
+        if (inference->status < 200 || inference->status >= 300) return inference;
+
         json completion = json::parse_no_throw(inference->data);
-        if (completion.is_object()) {
-            // Read counters defensively: this tree's common_json wrapper does not
-            // expose value(), so use contains() + get<>().
-            int32_t generated = -1;
-            int64_t evaluated = -1;
+        if (!completion.is_object()) {
+            if (attempt == 0) continue;
+            break;
+        }
 
-            try {
-                if (completion.contains("tokens_predicted")) {
-                    generated = completion["tokens_predicted"].get<int32_t>();
-                }
-                if (completion.contains("tokens_evaluated")) {
-                    evaluated = completion["tokens_evaluated"].get<int64_t>();
-                }
-            } catch (const std::exception &) {
-                generated = -1;
-                evaluated = -1;
+        int32_t generated = -1;
+        int64_t evaluated = -1;
+        try {
+            if (completion.contains("tokens_predicted")) {
+                generated = completion["tokens_predicted"].get<int32_t>();
             }
-            SRV_INF("Dedicated Summary generated output (before validation):\n%s\n",
-                    completion.dump(2).c_str());
-            // Enforce the source-relative budget here rather than trusting callers.
-            // The grammar guarantees layout, not length; a partial summary on
-            // n_predict truncation is still a valid grammar prefix.
-            if (generated < 0 || evaluated < 0) {
-                res->error(format_error_response(
-                    "Unable to validate generated summary token metrics.",
-                    ERROR_TYPE_EXCEED_CONTEXT_SIZE));
-                return res;
+            if (completion.contains("tokens_evaluated")) {
+                evaluated = completion["tokens_evaluated"].get<int64_t>();
+            }
+        } catch (const std::exception &) {
+            generated = -1;
+            evaluated = -1;
+        }
+
+        const std::string output = completion.value("content", std::string());
+        const std::string stop_reason = completion.value("stop_type", std::string("none"));
+        const bool truncated = completion.value("truncated", true);
+        const bool generation_complete =
+            !truncated && (stop_reason == "eos" || stop_reason == "word");
+        const bool output_valid =
+            generated > 0 && evaluated >= 0 && !output.empty() &&
+            generation_complete && grammar_valid(output);
+        const bool compression_valid =
+            output_valid && generated < static_cast<int32_t>(source_token_count);
+
+        SRV_INF("Dedicated Summary attempt %d generated output (before validation):\n%s\n",
+                attempt + 1, completion.dump(2).c_str());
+
+        if (compression_valid) {
+            const json timings = completion.value("timings", json::object());
+            double predicted_per_second = 0.0;
+            if (timings.is_object() && timings.contains("predicted_per_second") &&
+                timings["predicted_per_second"].is_number()) {
+                predicted_per_second = timings["predicted_per_second"].get<double>();
             }
 
-            const bool within_token_budget =
-                generated <= static_cast<int32_t>(source_token_count);
-
-            // A completed summary is useful even when it is longer than its
-            // source. Preserve the generated text and report the exceeded
-            // source-relative budget as metadata for the Python caller.
             completion["summary_generated"] = true;
             completion["summary_metrics"] = {
                 {"source_tokens", source_token_count},
-                {"prompt_tokens", prompt_tokens.size()},
+                {"prompt_tokens", evaluated},
                 {"target_tokens", target_token_count},
                 {"generated_tokens", generated},
                 {"tokens_evaluated", evaluated},
-                {"within_token_budget", within_token_budget},
+                {"within_token_budget", true},
                 {"summary_generated", true},
+                {"completion_status", "complete"},
+                {"truncated", false},
+                {"stop_reason", stop_reason},
+                {"compression_ratio_percent", generated * 100.0 / source_token_count},
+                {"timings", {
+                    {"predicted_per_second", predicted_per_second},
+                }},
             };
-            if (!within_token_budget) {
-                completion["summary_metrics"]["error"] = {
-                    {"code", "exceed_context_size_error"},
-                    {"message", "The generated summary exceeded the source message length."},
-                };
-            }
             inference->data = completion.dump();
+            return inference;
         }
+
+        SRV_WRN("Dedicated Summary attempt %d failed validation (complete=%s, grammar=%s, generated=%d, source=%zu); %s\n",
+                attempt + 1,
+                generation_complete ? "true" : "false",
+                grammar_valid(output) ? "true" : "false",
+                generated,
+                source_token_count,
+                attempt == 0 ? "retrying once with the original source message" : "no retries remain");
     }
-    return inference;
+
+    res->error(format_error_response(
+        "Dedicated Summary failed output or compression validation after one retry.",
+        ERROR_TYPE_EXCEED_CONTEXT_SIZE));
+    return res;
 };
     this->post_responses_oai = [this](const server_http_req & req) {
         auto res = create_response();
