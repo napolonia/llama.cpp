@@ -7189,6 +7189,10 @@ retain-item ::= "- " [^\n<>]+
 )gbnf";
 
     const auto grammar_valid = [](const std::string & output) {
+        if (output.find('<') != std::string::npos ||
+            output.find('>') != std::string::npos) {
+            return false;
+        }
         std::vector<std::string> lines;
         size_t start = 0;
         while (start <= output.size()) {
