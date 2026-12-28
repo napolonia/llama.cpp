@@ -7287,8 +7287,9 @@ retain-item ::= "- " [^\n]+
         return inference;
     };
 
-    const auto attach_summary_metrics = [&](json & completion, bool within_token_budget) {
+    const auto attach_summary_metrics = [&](json & completion, bool within_compression_budget) {
         const int32_t generated = completion["tokens_predicted"].get<int32_t>();
+        const bool within_token_budget = generated <= static_cast<int32_t>(source_token_count);
         const int64_t evaluated = completion["tokens_evaluated"].get<int64_t>();
         const int64_t prompt_token_count =
             completion.contains("summary_prompt_tokens") && completion["summary_prompt_tokens"].is_number_integer()
@@ -7309,9 +7310,9 @@ retain-item ::= "- " [^\n]+
             {"target_tokens", target_token_count},
             {"generated_tokens", generated},
             {"tokens_evaluated", evaluated},
-            {"within_token_budget", within_token_budget}, // Backward-compatible alias.
-            {"within_compression_budget", within_token_budget},
-            {"compression_status", within_token_budget ? "within_budget" : "over_budget"},
+            {"within_token_budget", within_token_budget}, // Legacy non-expansion contract.
+            {"within_compression_budget", within_compression_budget},
+            {"compression_status", within_compression_budget ? "compressed" : "not_compressed"},
             {"summary_generated", true},
             {"completion_status", "complete"}, // Generation completed, independently of compression.
             {"truncated", false},
@@ -7321,7 +7322,7 @@ retain-item ::= "- " [^\n]+
                 {"predicted_per_second", predicted_per_second},
             }},
         };
-        if (!within_token_budget) {
+        if (!within_compression_budget) {
             completion["summary_metrics"]["error"] = {
                 {"code", "summary_length_error"},
                 {"message", "The generated summary exceeded the source message length."},
