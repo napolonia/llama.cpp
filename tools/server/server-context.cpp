@@ -7304,9 +7304,12 @@ retain-item ::= "- " [^\n]+
             evaluated = -1;
         }
 
-        const std::string output = completion.value("content", std::string());
-        const std::string stop_reason = completion.value("stop_type", std::string("none"));
-        const bool truncated = completion.value("truncated", true);
+        const std::string output = completion.contains("content") && completion["content"].is_string()
+            ? completion["content"].get<std::string>() : std::string();
+        const std::string stop_reason = completion.contains("stop_type") && completion["stop_type"].is_string()
+            ? completion["stop_type"].get<std::string>() : "none";
+        const bool truncated = !completion.contains("truncated") || !completion["truncated"].is_boolean()
+            ? true : completion["truncated"].get<bool>();
         const bool generation_complete =
             !truncated && (stop_reason == "eos" || stop_reason == "word");
         const bool output_valid =
@@ -7319,7 +7322,8 @@ retain-item ::= "- " [^\n]+
                 attempt + 1, completion.dump(2).c_str());
 
         if (compression_valid) {
-            const json timings = completion.value("timings", json::object());
+            const json timings = completion.contains("timings") && completion["timings"].is_object()
+                ? completion["timings"] : json::object();
             double predicted_per_second = 0.0;
             if (timings.is_object() && timings.contains("predicted_per_second") &&
                 timings["predicted_per_second"].is_number()) {
