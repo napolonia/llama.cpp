@@ -138,6 +138,10 @@ json format_error_response(const std::string & message, const enum error_type ty
             type_str = "min_context_size_error";
             code = 400;
             break;
+        case ERROR_TYPE_SUMMARY_OUTPUT:
+            type_str = "summary_output_error";
+            code = 500;
+            break;
     }
     return json {
         {"code", code},
