@@ -7287,6 +7287,50 @@ retain-item ::= "- " [^\n]+
         return inference;
     };
 
+    const auto attach_summary_metrics = [&](json & completion, bool within_token_budget) {
+        const int32_t generated = completion["tokens_predicted"].get<int32_t>();
+        const int64_t evaluated = completion["tokens_evaluated"].get<int64_t>();
+        const int64_t prompt_token_count =
+            completion.contains("summary_prompt_tokens") && completion["summary_prompt_tokens"].is_number_integer()
+                ? completion["summary_prompt_tokens"].get<int64_t>() : 0;
+        const std::string stop_reason = completion.contains("stop_type") && completion["stop_type"].is_string()
+            ? completion["stop_type"].get<std::string>() : "none";
+        const json timings = completion.contains("timings") && completion["timings"].is_object()
+            ? completion["timings"] : json::object();
+        double predicted_per_second = 0.0;
+        if (timings.contains("predicted_per_second") && timings["predicted_per_second"].is_number()) {
+            predicted_per_second = timings["predicted_per_second"].get<double>();
+        }
+
+        completion["summary_generated"] = true;
+        completion["summary_metrics"] = {
+            {"source_tokens", source_token_count},
+            {"prompt_tokens", prompt_token_count},
+            {"target_tokens", target_token_count},
+            {"generated_tokens", generated},
+            {"tokens_evaluated", evaluated},
+            {"within_token_budget", within_token_budget},
+            {"summary_generated", true},
+            {"completion_status", "complete"},
+            {"truncated", false},
+            {"stop_reason", stop_reason},
+            {"compression_ratio_percent", generated * 100.0 / source_token_count},
+            {"timings", {
+                {"predicted_per_second", predicted_per_second},
+            }},
+        };
+        if (!within_token_budget) {
+            completion["summary_metrics"]["error"] = {
+                {"code", "exceed_context_size_error"},
+                {"message", "The generated summary exceeded the source message length."},
+            };
+        }
+    };
+
+    std::unique_ptr<server_res_generator> best_valid_inference;
+    json best_valid_completion = json::object();
+    int32_t best_valid_generated = std::numeric_limits<int32_t>::max();
+
     for (int attempt = 0; attempt < 2; ++attempt) {
         auto inference = run_attempt(attempt == 1);
         if (!inference) return inference;
@@ -7330,36 +7374,17 @@ retain-item ::= "- " [^\n]+
                 attempt + 1, completion.dump(2).c_str());
 
         if (compression_valid) {
-            const int64_t prompt_token_count =
-                completion.contains("summary_prompt_tokens") && completion["summary_prompt_tokens"].is_number_integer()
-                    ? completion["summary_prompt_tokens"].get<int64_t>() : 0;
-            const json timings = completion.contains("timings") && completion["timings"].is_object()
-                ? completion["timings"] : json::object();
-            double predicted_per_second = 0.0;
-            if (timings.is_object() && timings.contains("predicted_per_second") &&
-                timings["predicted_per_second"].is_number()) {
-                predicted_per_second = timings["predicted_per_second"].get<double>();
-            }
-
-            completion["summary_generated"] = true;
-            completion["summary_metrics"] = {
-                {"source_tokens", source_token_count},
-                {"prompt_tokens", prompt_token_count},
-                {"target_tokens", target_token_count},
-                {"generated_tokens", generated},
-                {"tokens_evaluated", evaluated},
-                {"within_token_budget", true},
-                {"summary_generated", true},
-                {"completion_status", "complete"},
-                {"truncated", false},
-                {"stop_reason", stop_reason},
-                {"compression_ratio_percent", generated * 100.0 / source_token_count},
-                {"timings", {
-                    {"predicted_per_second", predicted_per_second},
-                }},
-            };
+            attach_summary_metrics(completion, true);
             inference->data = completion.dump();
             return inference;
+        }
+
+        // Preserve the best complete, correctly formatted summary across attempts.
+        // A length failure must not discard otherwise usable summary content.
+        if (output_valid && generated < best_valid_generated) {
+            best_valid_generated = generated;
+            best_valid_completion = completion;
+            best_valid_inference = std::move(inference);
         }
 
         SRV_WRN("Dedicated Summary attempt %d failed validation (complete=%s, grammar=%s, generated=%d, source=%zu); %s\n",
@@ -7371,8 +7396,14 @@ retain-item ::= "- " [^\n]+
                 attempt == 0 ? "retrying once with the original source message" : "no retries remain");
     }
 
+    if (best_valid_inference) {
+        attach_summary_metrics(best_valid_completion, false);
+        best_valid_inference->data = best_valid_completion.dump();
+        return best_valid_inference;
+    }
+
     res->error(format_error_response(
-        "Dedicated Summary failed output or compression validation after one retry.",
+        "Dedicated Summary failed output validation after one retry.",
         ERROR_TYPE_EXCEED_CONTEXT_SIZE));
     return res;
 };
