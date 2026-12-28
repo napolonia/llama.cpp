@@ -7226,8 +7226,8 @@ retain-item ::= "- " [^\n]+
             const std::string original =
                 "Make the summary shorter than the source message whenever possible.";
             const std::string retry_instruction =
-                "The previous attempt was rejected because it was not shorter than the source. "
-                "Produce a genuinely shorter summary now.";
+                "The previous attempt was rejected. Produce a complete, correctly formatted summary "
+                "that is strictly shorter than the source message.";
             const size_t pos = attempt_prefix.find(original);
             if (pos != std::string::npos) {
                 attempt_prefix.replace(pos, original.size(), retry_instruction);
