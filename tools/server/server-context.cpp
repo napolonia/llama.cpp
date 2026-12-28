@@ -7180,7 +7180,7 @@ void server_routes::init_routes() {
     // Match the CONTEXT / RETAIN format accepted by
     // betterVRAMd's validate_summary_output(). RETAIN is optional.
     static const std::string summary_grammar = R"gbnf(
-root ::= context-section retain-section? | retain-section
+root ::= context-section ("\n" retain-section)? | retain-section
 context-section ::= "CONTEXT\n" [^\n]+
 retain-section ::= "RETAIN\n" retain-item ("\n" retain-item)*
 retain-item ::= "- " [^\n]+
