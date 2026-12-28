@@ -7275,8 +7275,16 @@ retain-item ::= "- " [^\n]+
             {"reasoning_budget_tokens", -1},
         };
         std::vector<raw_buffer> files;
-        return handle_completions_impl(
+        auto inference = handle_completions_impl(
             req, SERVER_TASK_TYPE_COMPLETION, body, files, TASK_RESPONSE_TYPE_NONE);
+        if (inference && inference->status >= 200 && inference->status < 300) {
+            json completion = json::parse_no_throw(inference->data);
+            if (completion.is_object()) {
+                completion["summary_prompt_tokens"] = prompt_tokens.size();
+                inference->data = completion.dump();
+            }
+        }
+        return inference;
     };
 
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -7322,6 +7330,9 @@ retain-item ::= "- " [^\n]+
                 attempt + 1, completion.dump(2).c_str());
 
         if (compression_valid) {
+            const int64_t prompt_token_count =
+                completion.contains("summary_prompt_tokens") && completion["summary_prompt_tokens"].is_number_integer()
+                    ? completion["summary_prompt_tokens"].get<int64_t>() : 0;
             const json timings = completion.contains("timings") && completion["timings"].is_object()
                 ? completion["timings"] : json::object();
             double predicted_per_second = 0.0;
@@ -7333,7 +7344,7 @@ retain-item ::= "- " [^\n]+
             completion["summary_generated"] = true;
             completion["summary_metrics"] = {
                 {"source_tokens", source_token_count},
-                {"prompt_tokens", evaluated},
+                {"prompt_tokens", prompt_token_count},
                 {"target_tokens", target_token_count},
                 {"generated_tokens", generated},
                 {"tokens_evaluated", evaluated},
