@@ -7296,11 +7296,11 @@ void server_routes::init_routes() {
             std::max<int64_t>(1, static_cast<int64_t>(target_token_count) * 4)));
         const int32_t max_retain_items = std::max<int32_t>(1, target_token_count);
         const std::string summary_grammar =
-            "root ::= context-section (\\"\\n\\" retain-section)? | retain-section\\n"
-            "context-section ::= \\"CONTEXT\\n\\" [^\\n<>]{1," + std::to_string(max_line_chars) + "}\\n"
-            "retain-section ::= \\"RETAIN\\n\\" retain-item (\\"\\n\\" retain-item){0," +
+            "root ::= context-section (\"\\n\" retain-section)? | retain-section\\n"
+            "context-section ::= \"CONTEXT\\n\" [^\\n<>]{1," + std::to_string(max_line_chars) + "}\\n"
+            "retain-section ::= \"RETAIN\\n\" retain-item (\"\\n\" retain-item){0," +
                 std::to_string(max_retain_items - 1) + "}\\n"
-            "retain-item ::= \\"- \\" [^\\n<>]{1," + std::to_string(max_line_chars) + "}\\n";
+            "retain-item ::= \"- \" [^\\n<>]{1," + std::to_string(max_line_chars) + "}\\n";
 
         json body = {
             {"prompt", prompt_tokens},
