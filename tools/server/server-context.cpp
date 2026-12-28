@@ -7235,17 +7235,39 @@ retain-item ::= "- " [^\n<>]+
             }
         }
 
-        std::string prompt;
-        prompt.reserve(attempt_prefix.size() + message.size() + 200);
-        prompt += attempt_prefix;
-        prompt += "SOURCE MESSAGE\n";
-        prompt += "MESSAGE ROLE: ";
-        prompt += role;
-        prompt += "\n\n";
-        prompt += message;
-        prompt += '\n';
+        std::string user_content;
+        user_content.reserve(attempt_prefix.size() + message.size() + 200);
+        user_content += attempt_prefix;
+        user_content += "SOURCE MESSAGE\\n";
+        user_content += "MESSAGE ROLE: ";
+        user_content += role;
+        user_content += "\\n\\n";
+        user_content += message;
 
-        const llama_tokens prompt_tokens = common_tokenize(ctx_server.vocab, prompt, true, false);
+        common_chat_templates_inputs tmpl_inputs;
+        common_chat_msg user_msg;
+        user_msg.role = "user";
+        user_msg.content = std::move(user_content);
+        tmpl_inputs.messages.push_back(std::move(user_msg));
+        tmpl_inputs.add_generation_prompt = true;
+        tmpl_inputs.use_jinja = meta->chat_params.use_jinja;
+        tmpl_inputs.enable_thinking = false;
+        tmpl_inputs.reasoning_format = COMMON_REASONING_FORMAT_NONE;
+        tmpl_inputs.chat_template_kwargs = meta->chat_params.chat_template_kwargs;
+        tmpl_inputs.prompt_hints = meta->chat_params.prompt_hints;
+        tmpl_inputs.force_pure_content = meta->chat_params.force_pure_content;
+
+        const common_chat_params rendered_chat = common_chat_templates_apply(
+            meta->chat_params.tmpls.get(), tmpl_inputs);
+
+        // Preserve the template/input boundary: special tokens in the source message
+        // must remain ordinary text, while template control tokens must be parsed.
+        llama_tokens prompt_tokens;
+        for (const auto & part : rendered_chat.prompt.parts) {
+            const llama_tokens part_tokens = common_tokenize(
+                ctx_server.vocab, part.text, /*add_special=*/false, /*parse_special=*/!part.is_input());
+            prompt_tokens.insert(prompt_tokens.end(), part_tokens.begin(), part_tokens.end());
+        }
         const int64_t required_positions =
             static_cast<int64_t>(prompt_tokens.size()) + target_token_count;
         if (meta->slot_n_ctx <= 0 || required_positions > meta->slot_n_ctx) {
@@ -7270,8 +7292,11 @@ retain-item ::= "- " [^\n<>]+
             {"seed", 0},
             {"reasoning_format", "none"},
             {"reasoning_control", false},
-            {"reasoning_budget_tokens", -1},
+            {"reasoning_budget_tokens", 0},
         };
+        if (!rendered_chat.additional_stops.empty()) {
+            body["stop"] = rendered_chat.additional_stops;
+        }
         std::vector<raw_buffer> files;
         auto inference = handle_completions_impl(
             req, SERVER_TASK_TYPE_COMPLETION, body, files, TASK_RESPONSE_TYPE_NONE);
