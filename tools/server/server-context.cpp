@@ -7300,7 +7300,7 @@ void server_routes::init_routes() {
             "context-section ::= \"CONTEXT\\n\" [^\\n<>]{1," + std::to_string(max_line_chars) + "}\n"
             "retain-section ::= \"RETAIN\\n\" retain-item (\"\\n\" retain-item){0," +
                 std::to_string(max_retain_items - 1) + "}\n"
-            "retain-item ::= \"- \" [^\\n<>]{1," + std::to_string(max_line_chars) + "}\\n";
+            "retain-item ::= \"- \" [^\\n<>]{1," + std::to_string(max_line_chars) + "}";
 
         json body = {
             {"prompt", prompt_tokens},
