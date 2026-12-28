@@ -7179,11 +7179,13 @@ void server_routes::init_routes() {
 
     // Match the CONTEXT / RETAIN format accepted by
     // betterVRAMd's validate_summary_output(). RETAIN is optional.
+    // Exclude angle brackets so source/context delimiter markers cannot
+    // be emitted as part of a summary section.
     static const std::string summary_grammar = R"gbnf(
 root ::= context-section ("\n" retain-section)? | retain-section
-context-section ::= "CONTEXT\n" [^\n]+
+context-section ::= "CONTEXT\n" [^\n<>]+
 retain-section ::= "RETAIN\n" retain-item ("\n" retain-item)*
-retain-item ::= "- " [^\n]+
+retain-item ::= "- " [^\n<>]+
 )gbnf";
 
     const auto grammar_valid = [](const std::string & output) {
@@ -7215,11 +7217,6 @@ retain-item ::= "- " [^\n]+
         return true;
     };
 
-    std::string message_delimiter = "<<<SOURCE_MESSAGE>>>";
-    while (message.find(message_delimiter) != std::string::npos) {
-        message_delimiter.insert(message_delimiter.size() - 3, "_");
-    }
-
     const auto run_attempt = [&](bool retry) -> std::unique_ptr<server_res_generator> {
         std::string attempt_prefix = prompt_prefix;
         if (retry) {
@@ -7235,17 +7232,14 @@ retain-item ::= "- " [^\n]+
         }
 
         std::string prompt;
-        prompt.reserve(attempt_prefix.size() + message.size() + message_delimiter.size() * 2 + 200);
+        prompt.reserve(attempt_prefix.size() + message.size() + 200);
         prompt += attempt_prefix;
-        prompt += message_delimiter;
-        prompt += '\n';
+        prompt += "SOURCE MESSAGE\n";
         prompt += "MESSAGE ROLE: ";
         prompt += role;
         prompt += "\n\n";
         prompt += message;
-        prompt += "\n<<<END ";
-        prompt += message_delimiter;
-        prompt += ">>>\n";
+        prompt += '\n';
 
         const llama_tokens prompt_tokens = common_tokenize(ctx_server.vocab, prompt, true, false);
         const int64_t required_positions =
