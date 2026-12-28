@@ -68,6 +68,7 @@ enum error_type {
     ERROR_TYPE_NOT_SUPPORTED, // custom error
     ERROR_TYPE_EXCEED_CONTEXT_SIZE, // custom error
     ERROR_TYPE_MIN_CONTEXT_SIZE, // custom error
+    ERROR_TYPE_SUMMARY_OUTPUT, // custom error
 };
 
 // thin wrapper around common_grammar_trigger with (de)serialization functions
