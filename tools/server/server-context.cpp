@@ -7309,9 +7309,11 @@ retain-item ::= "- " [^\n]+
             {"target_tokens", target_token_count},
             {"generated_tokens", generated},
             {"tokens_evaluated", evaluated},
-            {"within_token_budget", within_token_budget},
+            {"within_token_budget", within_token_budget}, // Backward-compatible alias.
+            {"within_compression_budget", within_token_budget},
+            {"compression_status", within_token_budget ? "within_budget" : "over_budget"},
             {"summary_generated", true},
-            {"completion_status", "complete"},
+            {"completion_status", "complete"}, // Generation completed, independently of compression.
             {"truncated", false},
             {"stop_reason", stop_reason},
             {"compression_ratio_percent", generated * 100.0 / source_token_count},
@@ -7321,7 +7323,7 @@ retain-item ::= "- " [^\n]+
         };
         if (!within_token_budget) {
             completion["summary_metrics"]["error"] = {
-                {"code", "exceed_context_size_error"},
+                {"code", "summary_length_error"},
                 {"message", "The generated summary exceeded the source message length."},
             };
         }
@@ -7404,7 +7406,7 @@ retain-item ::= "- " [^\n]+
 
     res->error(format_error_response(
         "Dedicated Summary failed output validation after one retry.",
-        ERROR_TYPE_EXCEED_CONTEXT_SIZE));
+        ERROR_TYPE_SUMMARY_OUTPUT));
     return res;
 };
     this->post_responses_oai = [this](const server_http_req & req) {
