@@ -7325,7 +7325,7 @@ retain-item ::= "- " [^\n]+
         if (!within_compression_budget) {
             completion["summary_metrics"]["error"] = {
                 {"code", "summary_length_error"},
-                {"message", "The generated summary exceeded the source message length."},
+                {"message", "The generated summary was not shorter than the source message."},
             };
         }
     };
