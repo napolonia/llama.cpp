@@ -7254,6 +7254,9 @@ retain-item ::= "- " [^\n<>]+
         tmpl_inputs.enable_thinking = false;
         tmpl_inputs.reasoning_format = COMMON_REASONING_FORMAT_NONE;
         tmpl_inputs.chat_template_kwargs = meta->chat_params.chat_template_kwargs;
+        // The summary endpoint must stay non-thinking even if a model default
+        // or configured template kwarg enables thinking.
+        tmpl_inputs.chat_template_kwargs["enable_thinking"] = "false";
         tmpl_inputs.prompt_hints = meta->chat_params.prompt_hints;
         tmpl_inputs.force_pure_content = meta->chat_params.force_pure_content;
 
