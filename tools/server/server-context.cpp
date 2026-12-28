@@ -7215,10 +7215,10 @@ void server_routes::init_routes() {
 // betterVRAMd's validate_summary_output(). RETAIN is optional because
 // the CONTEXT summary may already contain every useful detail.
 static const std::string summary_grammar = R"gbnf(
-root ::= (context_section retain_section? | retain_section)
-context_section ::= "CONTEXT\n" [^\n]+
-retain_section ::= "RETAIN\n" retain_item ("\n" retain_item)*
-retain_item ::= "- " [^\n]+
+root ::= context-section retain-section? | retain-section
+context-section ::= "CONTEXT\n" [^\n]+
+retain-section ::= "RETAIN\n" retain-item ("\n" retain-item)*
+retain-item ::= "- " [^\n]+
 )gbnf";
 
     // Dedicated plain completion, not the chat template.
